@@ -5,7 +5,7 @@ export function createOpenAccessSampleProject(): ResearchProject {
 
   return {
     schemaVersion: 1,
-    id: 'proj_trama_mvp',
+    id: 'proj_sample_attention_2017',
     title: 'Sample Research: Attention Is All You Need',
     description:
       'Open-access sample project demonstrating Library PDF download, Atomic Notes with observations, Knowledge Graph, and structured academic writing.',

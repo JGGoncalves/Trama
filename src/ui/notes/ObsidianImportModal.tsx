@@ -99,7 +99,7 @@ export function ObsidianImportModal({
       <div className="modal-panel stack" onClick={(e) => e.stopPropagation()}>
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <h3 style={{ margin: 0, fontFamily: 'var(--font-serif)' }}>
-            Import Markdown Notes (Obsidian)
+            Import Markdown Notes
           </h3>
           <button className="btn btn-sm btn-ghost" onClick={onClose}>
             <X size={15} />

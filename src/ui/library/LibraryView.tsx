@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from '
 import {
   BookOpenCheck,
   Download,
+  FileUp,
   Globe,
   Paperclip,
   Pencil,
@@ -23,6 +24,7 @@ import {
   type Section
 } from '../../domain/entities/types';
 import { fetchReferenceByDoi } from '../../domain/import/doiLookup';
+import { extractReferenceFromPdfBuffer } from '../../domain/import/pdfReferenceImport';
 import {
   searchOpenDatabase,
   type OpenDatabaseSource
@@ -393,6 +395,56 @@ export function LibraryView({
             <Globe size={15} />
             Discover / Import
           </button>
+          <label
+            className="btn"
+            style={{ cursor: 'pointer' }}
+            title="Create a new reference directly from a local .pdf file"
+          >
+            <FileUp size={15} />
+            Import PDF
+            <input
+              type="file"
+              accept="application/pdf"
+              style={{ display: 'none' }}
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                setLookupError(null);
+                setLookupStatus('Reading PDF metadata...');
+                try {
+                  const buffer = await file.arrayBuffer();
+                  const candidate = await extractReferenceFromPdfBuffer(
+                    file.name,
+                    buffer,
+                    desktopAwareFetch
+                  );
+                  const dup = findDuplicateReference(candidate, references);
+                  const targetRef = dup ? dup.existing : candidate;
+                  if (!dup) {
+                    await onAddExistingReference(targetRef);
+                  }
+                  await savePdfForReference(
+                    targetRef.id,
+                    file.name,
+                    buffer,
+                    targetRef.citeKey
+                  );
+                  onPdfAttached(targetRef.id);
+                  setLookupStatus(
+                    dup
+                      ? `Attached "${file.name}" to existing @${targetRef.citeKey}.`
+                      : `Imported @${targetRef.citeKey} from "${file.name}" and attached PDF.`
+                  );
+                } catch (err) {
+                  setLookupStatus(null);
+                  setLookupError(
+                    err instanceof Error ? err.message : 'Failed to import PDF reference.'
+                  );
+                }
+              }}
+            />
+          </label>
           <button
             className="btn btn-primary"
             onClick={() => setActiveDrawer((d) => (d === 'new' ? 'none' : 'new'))}
@@ -402,6 +454,13 @@ export function LibraryView({
           </button>
         </div>
       </div>
+
+      {activeDrawer !== 'discover' && lookupStatus && (
+        <div className="alert alert-warning">{lookupStatus}</div>
+      )}
+      {activeDrawer !== 'discover' && lookupError && (
+        <div className="alert alert-error">{lookupError}</div>
+      )}
 
       {activeDrawer === 'discover' && (
         <div className="card stack">
