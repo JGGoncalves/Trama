@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JGGoncalves/Trama/main/src-tauri/icons/128x128@2x.png" alt="Trama Logo" width="96" height="96" />
+  <img src="https://raw.githubusercontent.com/JGGoncalves/Trama/main/public/trama-logo.svg" alt="Trama Logo" width="96" height="96" />
 </p>
 
 <h1 align="center">Trama</h1>
