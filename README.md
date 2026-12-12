@@ -28,17 +28,18 @@
 - **Direct search & import** from **OpenAlex**, **arXiv**, **OpenLibrary (ISBN)**, and **Crossref (DOI)**.
 - **Batch import/export** for **BibTeX (`.bib`)**, **RIS (`.ris`)**, and **CSL-JSON (`.csl.json`)**.
 - **Duplicate detection & 1-click merge**, reading status tracking (*To Read*, *Reading*, *Noted*, *Cited*), 1–5 star relevance ratings, and reversible delete (**Undo**).
-- **Automatic Open Access PDF download** into the local Desktop workspace (`workspace/library/pdfs/`).
+- **Systematic Review Screening**: cycle *To Screen*, *Included*, and *Excluded* per reference; cited papers lock as *Included* with an interactive hover list linking straight to each cited Editor section.
+- **Project-scoped Desktop workspace**: choose a custom local workspace folder in Setup; each research project stores its own `library/pdfs/`, `notes/`, and `editor/` subfolders.
 
 ### 2. Continuous PDF Reader & Passage Capture
 - Built on **PDF.js** with continuous scrolling, zoom, page jump, and **in-PDF text search** (`Find in PDF...`).
-- **Smart highlight classifier**: selecting any passage suggests whether it is a *Direct Quote*, *Paraphrase*, *Analytical Note*, *Methodology*, *Empirical Finding*, or *Counter-Argument*.
-- **Save & Cite in 1 click**: formats the insertion according to the chosen card type (e.g., short inline quotes vs. >40-word block quotes, prose paraphrases, or labeled analytical notes).
-- **Persistent visual highlights** on saved passages and **deep-link page jump** (*Open PDF (p. X)*) from any atomic note.
+- **Smart highlight classifier & editable capture**: selecting any passage suggests *Direct Quote*, *Paraphrase*, *Analytical Note*, *Methodology*, *Empirical Finding*, or *Counter-Argument*, lets you rewrite/paraphrase before saving while keeping the original `sourceQuote` highlighted, and supports **`+ Append`** to combine non-contiguous excerpts with `[...]`.
+- **Save, Cite & Delete in 1 click**: choose the **`Cite target:`** section right in the panel, insert formatted citations, delete notes directly from the reader, and click any note to jump to its exact page and `<mark>` highlight.
 
 ### 3. Atomic Notes & Obsidian Interoperability
-- Six structured academic note types with page/location tracking, concept `#tags`, and **Citation → Paraphrase** synthesis workflow.
-- **Related Notes** suggestions based on shared concepts and **Uncited only / Cited in paper** quick filter.
+- Six structured academic note types with page/location tracking, concept `#tags`, optional **Observations** toggle, and **Citation → Paraphrase** synthesis workflow.
+- **Literature Synthesis Matrix**: toggle between Card View and a cross-reference table of sources, types, concepts, and observations with 1-click **Copy Markdown Table**.
+- **Related Notes** suggestions, **Uncited only / Cited in paper** filter, and clickable **`Cited in ...`** badges jumping straight to the Editor section.
 - **Obsidian `.md` Importer**: preview and import Markdown vaults with YAML frontmatter and `[[wikilinks]]` without locking your workflow into Obsidian.
 
 ### 4. Actionable Knowledge Graph
@@ -48,16 +49,17 @@
 - **Section Outline Assembly**: inspect grouped neighbors or click **Insert linked notes into section** to send structured bullet points straight to the Editor.
 
 ### 5. Structured Section Editor & Academic Norms
-- **Write**, **Split (Live Preview)**, **Full Paper**, and **Focus** modes with section reordering, deletion, word targets, and live **Saved / Saving...** indicator.
-- **Inline citation autocomplete** via `[` or `@`, plus **Cmd/Ctrl+Z** undo/redo stack preserved across toolbar actions and **Cmd/Ctrl+F** Find & Replace.
+- **Write**, **Split (Live Preview)**, **Full Paper**, and **Focus** modes with section reordering, deletion, **Section Review Status** (*Draft*, *Needs Citation*, *Reviewed*), word targets (**`Goal reached`** badge), and live **Saved / Saving...** indicator.
+- **Typst-powered Document Setup (zero code)**: configure paper size (*A4, US Letter, A5, Legal, Executive*), orientation, 1–2 columns, font family/size, line spacing, norm-specific margins (*ABNT 3/2cm, APA 1in, IEEE*), authors/co-authors, abstract, keywords, and 1-click presets (**ABNT**, **APA 7**, **IEEE 2-Col**), plus **`.tex` Importer**.
+- **Inline citation autocomplete** via `[` or `@`, **Page Break** (`---pagebreak---`), **Cmd/Ctrl+Z** undo/redo, and **Cmd/Ctrl+F** Find & Replace.
 - **Markdown + LaTeX**: headings, bold/italic, blockquotes, lists, footnotes (`[^1]`), inline/display math (`$...$` / `$$...$$`), Markdown tables, and figures with **Drag & Drop / Ctrl+V** local asset storage (`trama-asset://` — no giant Base64 strings).
 - **Automatic Figure & Table Lists** (*List of Figures* / *Lista de Figuras*, *List of Tables* / *Lista de Tabelas*) and dynamic cross-references (`[@fig:1]`, `[@tbl:1]`) adapted to **APA 7**, **ABNT**, **IEEE**, **Vancouver**, **Chicago**, and **MLA 9**.
 
-### 6. Open Export & Anti-Lock-In
-- **Word (`.docx`)** with embedded images (`ImageRun`), tables, 4 cm ABNT block quotes, and norm-formatted bibliography.
-- **PDF**: instant print-to-PDF (`@media print`) + **real local LaTeX compilation** (`tectonic`, `xelatex`, `pdflatex`, `lualatex`) in Desktop mode.
-- **Portable Bundle (`.zip`)**: packages `.md`, `.tex`, `.bib`, `.ris`, `.csl.json`, `.json`, and all `assets/` images in one archive.
-- **Full JSON Backup & Restore** + multi-project workspaces.
+### 6. Typst-Powered Export & Anti-Lock-In
+- **PDF (Typst)**: bundled **Typst** sidecar engine (zero external installation) generating publication-grade PDFs with strict **APA 7** (top-right page numbers, `0.5in` first-line & hanging indents, separate References page), **ABNT**, and **IEEE** layouts.
+- **Word (`.docx`)**: embedded images (`ImageRun`), tables, black headings with `keepNext`, `PageBreak` support, separate References page (APA/ABNT), and norm-formatted bibliography.
+- **Typst (`.typ`) & Markdown (`.md`)** as first-class exports, plus **Submission Readiness** pre-flight checks (uncited sections, broken `@citeKey`s, and unclosed math/braces) and native OS **Save As** file dialog.
+- **More formats & Backup**: **BibTeX (`.bib`)**, **LaTeX (`.tex`)**, **RIS (`.ris`)**, **CSL-JSON**, **Notes (`.md`)**, **Portable Bundle (`.zip`)**, and full **JSON Backup & Restore**.
 
 ---
 
@@ -72,14 +74,14 @@ src/
 │   ├── citation/    # CSL style catalog (APA 7, ABNT, IEEE, Vancouver, Chicago, MLA 9)
 │   ├── editor/      # Markdown + LaTeX parser, footnotes, tables, figures & cross-refs
 │   ├── entities/    # Core domain types & factories
-│   ├── export/      # .docx, .md, .tex, .bib, .json & .zip bundle exporters
+│   ├── export/      # .typ (Typst), .docx, .md, .tex, .bib, .json & .zip exporters
 │   ├── graph/       # Knowledge graph builder & research gap detector
-│   ├── import/      # OpenAlex, arXiv, OpenLibrary, Crossref, BibTeX, RIS & Obsidian
+│   ├── import/      # OpenAlex, arXiv, OpenLibrary, Crossref, BibTeX, RIS, LaTeX & Obsidian
 │   ├── search/      # Reference & quick-citation search
 │   └── validators/  # Structural & duplicate validators
 ├── data/            # Storage ports & adapters (LocalStorage, Memory, IndexedDB, Tauri)
 ├── ui/              # React 19 views, modals, settings, onboarding & theme styles
-└── src-tauri/       # Minimal Rust backend for Desktop file I/O, HTTP & LaTeX compilation
+└── src-tauri/       # Minimal Rust backend for Desktop file I/O, dialogs & bundled Typst/Pandoc sidecars
 ```
 
 ---
