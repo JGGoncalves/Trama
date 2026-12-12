@@ -77,6 +77,12 @@ interface TramaHighlight extends Highlight {
   isSearchMatch?: boolean;
 }
 
+interface StagedPassage {
+  text: string;
+  page: number;
+  pdfPosition?: PdfHighlightPosition;
+}
+
 interface HighlightPopupState {
   text: string;
   originalText: string;
@@ -84,6 +90,7 @@ interface HighlightPopupState {
   type: NoteCardType;
   reason: string;
   pdfPosition?: PdfHighlightPosition;
+  currentRaw?: StagedPassage;
   areaImage?: string;
 }
 
@@ -314,7 +321,7 @@ export function PdfReaderView({
   const [areaSelectMode, setAreaSelectMode] = useState(false);
 
   const [highlightPopup, setHighlightPopup] = useState<HighlightPopupState | null>(null);
-  const [stagedPassages, setStagedPassages] = useState<Array<{ text: string; page: number }>>([]);
+  const [stagedPassages, setStagedPassages] = useState<StagedPassage[]>([]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showManualForm, setShowManualForm] = useState(false);
   const [cardType, setCardType] = useState<NoteCardType>('citacao_direta');
@@ -363,6 +370,8 @@ export function PdfReaderView({
       setNumPages(0);
       setVisiblePage(1);
       setHighlightPopup(null);
+      setStagedPassages([]);
+      setActiveCardId(null);
       setLegacyHighlights([]);
       try {
         const refObj = references.find((r) => r.id === selectedRefId);
@@ -489,10 +498,37 @@ export function PdfReaderView({
     return out;
   }, [refCards]);
 
+  const stagedHighlights = useMemo<TramaHighlight[]>(() => {
+    const out: TramaHighlight[] = [];
+    stagedPassages.forEach((p, idx) => {
+      if (!p.pdfPosition) return;
+      out.push({
+        id: `staged_${idx}`,
+        type: p.pdfPosition.type,
+        position: pdfPositionToScaled(p.pdfPosition),
+        content: { text: p.text }
+      });
+    });
+    return out;
+  }, [stagedPassages]);
+
   const allHighlights = useMemo<TramaHighlight[]>(
-    () => [...savedHighlights, ...legacyHighlights, ...searchHighlights],
-    [savedHighlights, legacyHighlights, searchHighlights]
+    () => [...savedHighlights, ...legacyHighlights, ...stagedHighlights, ...searchHighlights],
+    [savedHighlights, legacyHighlights, stagedHighlights, searchHighlights]
   );
+
+  useEffect(() => {
+    const viewer = highlighterUtilsRef.current?.getViewer();
+    const bus = viewer?.eventBus;
+    if (!pdfDoc || !bus) return;
+    const onPageChanging = (evt: { pageNumber?: number }) => {
+      if (evt.pageNumber) setVisiblePage(evt.pageNumber);
+    };
+    bus.on('pagechanging', onPageChanging);
+    return () => {
+      bus.off('pagechanging', onPageChanging);
+    };
+  }, [pdfDoc]);
 
   function scrollToPage(page: number) {
     const clamped = Math.max(1, numPages > 0 ? Math.min(page, numPages) : page);
@@ -552,21 +588,46 @@ export function PdfReaderView({
     setVisiblePage(detectedPage);
 
     const effectiveText = selText || `[Figure / Table / Area on p. ${detectedPage}]`;
+    const currentPdfPos = scaledToPdfPosition(selection.type, ghost.position);
+    const currentRaw: StagedPassage = {
+      text: effectiveText,
+      page: detectedPage,
+      pdfPosition: currentPdfPos
+    };
+
     const combinedText =
       stagedPassages.length > 0 && !isArea
         ? [...stagedPassages.map((p) => p.text), effectiveText].join(' [...] ')
         : effectiveText;
+
+    let combinedPdfPos = currentPdfPos;
+    if (stagedPassages.length > 0 && !isArea) {
+      const stagedRects = stagedPassages.flatMap((p) => p.pdfPosition?.rects ?? []);
+      const allRects = [...stagedRects, ...currentPdfPos.rects];
+      if (allRects.length > 0) {
+        const firstAnchor = stagedPassages.find((p) => p.pdfPosition)?.pdfPosition ?? currentPdfPos;
+        combinedPdfPos = {
+          type: 'text',
+          boundingRect: firstAnchor.boundingRect,
+          rects: allRects,
+          usePdfCoordinates: currentPdfPos.usePdfCoordinates
+        };
+      }
+    }
+
+    const firstPage = stagedPassages[0]?.page ?? detectedPage;
     const classification = classifyHighlightedText(combinedText);
 
     setHighlightPopup({
       text: combinedText,
       originalText: combinedText,
-      page: detectedPage,
+      page: firstPage,
       type: isArea ? 'resultado_empirico' : classification.suggestedType,
       reason: isArea
         ? 'Area selection (figure, table, or equation)'
         : classification.reason,
-      pdfPosition: scaledToPdfPosition(selection.type, ghost.position),
+      pdfPosition: combinedPdfPos,
+      currentRaw,
       areaImage: selection.content.image
     });
   }
@@ -689,6 +750,7 @@ export function PdfReaderView({
             className="btn btn-sm btn-ghost"
             onClick={() => {
               setHighlightPopup(null);
+              setStagedPassages([]);
               highlighterUtilsRef.current?.removeGhostHighlight();
             }}
           >
@@ -730,15 +792,20 @@ export function PdfReaderView({
             className="btn btn-sm"
             title="Pin this passage and select another part of the PDF to combine into one quote"
             onClick={() => {
-              setStagedPassages((prev) =>
-                prev.length === 0
-                  ? [{ text: highlightPopup.text, page: highlightPopup.page }]
-                  : prev
+              const toPin: StagedPassage = highlightPopup.currentRaw ?? {
+                text: highlightPopup.text,
+                page: highlightPopup.page,
+                pdfPosition: highlightPopup.pdfPosition
+              };
+              setStagedPassages((prev) => [...prev, toPin]);
+              highlighterUtilsRef.current?.removeGhostHighlight();
+              window.getSelection()?.removeAllRanges();
+              setStatusMsg(
+                `Passage pinned (${stagedPassages.length + 1}) — select another passage in the PDF to append with [...]`
               );
-              setStatusMsg('Passage pinned — select another passage in the PDF to append with [...]');
             }}
           >
-            + Append
+            + Append{stagedPassages.length > 0 ? ` (${stagedPassages.length})` : ''}
           </button>
           <button
             type="button"

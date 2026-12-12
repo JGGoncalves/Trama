@@ -56,6 +56,8 @@ export function createOpenAccessSampleProject(): ResearchProject {
         type: 'parafrase',
         content:
           'By replacing sequential recurrent layers with parallelizable self-attention, the Transformer significantly reduces training time while improving translation quality.',
+        sourceQuote:
+          'This inherently sequential nature precludes parallelization within training examples, which becomes critical at longer sequence lengths, as memory constraints limit batching across examples.',
         location: 'p. 2',
         concepts: ['self-attention', 'deep learning'],
         createdAt: now,
@@ -67,6 +69,8 @@ export function createOpenAccessSampleProject(): ResearchProject {
         type: 'metodologia',
         content:
           'The model uses scaled dot-product attention with multi-head projections (h = 8 parallel attention layers) and sinusoidal positional encodings.',
+        sourceQuote:
+          'Multi-Head Attention consists of several attention layers running in parallel.',
         observation: 'Detail multi-head attention dimensions when describing the architecture.',
         location: 'p. 4',
         concepts: ['self-attention', 'transformers'],
@@ -79,6 +83,8 @@ export function createOpenAccessSampleProject(): ResearchProject {
         type: 'resultado_empirico',
         content:
           'The Transformer achieves 28.4 BLEU on the WMT 2014 English-to-German translation task, improving over existing best results by over 2 BLEU.',
+        sourceQuote:
+          'The Transformer achieves better BLEU scores than previous state-of-the-art models on the English-to-German and English-to-French newstest2014 tests at a fraction of the training cost.',
         location: 'p. 8',
         concepts: ['transformers', 'nlp'],
         createdAt: now,
@@ -90,6 +96,8 @@ export function createOpenAccessSampleProject(): ResearchProject {
         type: 'contra_argumento',
         content:
           'Self-attention has O(n^2) complexity with respect to sequence length, which can become a memory bottleneck for very long sequences compared to recurrent models.',
+        sourceQuote:
+          'Maximum path lengths, per-layer complexity and minimum number of sequential operations for different layer types.',
         observation: 'Mention as a limitation in Discussion and future work.',
         location: 'p. 6',
         concepts: ['self-attention', 'deep learning'],
