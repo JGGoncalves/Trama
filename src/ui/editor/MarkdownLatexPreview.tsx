@@ -365,6 +365,8 @@ function renderBlock(block: MarkdownBlock, index: number, citationStyle: Citatio
           style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '12px 0' }}
         />
       );
+    case 'page_break':
+      return <div key={key} className="page-break-marker" title="Page Break" />;
     case 'footnotes':
       return (
         <div

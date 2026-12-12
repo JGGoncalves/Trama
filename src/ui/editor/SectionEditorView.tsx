@@ -24,6 +24,7 @@ import {
   Unlink
 } from 'lucide-react';
 import { saveImageAsset } from '../../data/adapters/imageStorage';
+import { printDesktopOrWebWindow } from '../../data/adapters/desktopBridge';
 import { checkSectionCoherence } from '../../domain/assistant/coherenceChecker';
 import {
   CSL_STYLE_CATALOG,
@@ -45,7 +46,12 @@ import {
   resolveMediaCrossReferences
 } from '../../domain/editor/markdownLatex';
 import { MarkdownLatexPreview } from './MarkdownLatexPreview';
-import type { ResearchProject } from '../../domain/entities/types';
+import {
+  createId,
+  type AuthorEntry,
+  type DocumentLayoutConfig,
+  type ResearchProject
+} from '../../domain/entities/types';
 import { searchQuickCitations, type QuickCitationMatch } from '../../domain/search/search';
 
 interface SectionEditorViewProps {
@@ -60,7 +66,13 @@ interface SectionEditorViewProps {
   onRemoveSection?: (sectionId: string) => Promise<void>;
   onUpdateSectionWordTarget?: (sectionId: string, wordTarget?: number) => Promise<void>;
   onUpdateSection: (sectionId: string, content: string, title?: string) => Promise<void>;
-  onUpdateProjectMetadata?: (title: string, description?: string) => Promise<void>;
+  onUpdateProjectMetadata?: (
+    title: string,
+    description?: string,
+    wordTarget?: number,
+    documentConfig?: DocumentLayoutConfig
+  ) => Promise<void>;
+  onImportLaTeX?: (rawTex: string) => Promise<void>;
   onReorderSection: (sectionId: string, direction: 'up' | 'down') => Promise<void>;
   onLinkCitation: (sectionId: string, referenceId: string, noteCardId?: string) => Promise<void>;
   onUnlinkCitation: (sectionId: string, linkId: string) => Promise<void>;
@@ -83,6 +95,7 @@ export function SectionEditorView({
   onUpdateSectionWordTarget,
   onUpdateSection,
   onUpdateProjectMetadata,
+  onImportLaTeX,
   onReorderSection,
   onLinkCitation,
   onUnlinkCitation,
@@ -111,6 +124,17 @@ export function SectionEditorView({
   const [editingMeta, setEditingMeta] = useState(false);
   const [metaTitle, setMetaTitle] = useState(project.title);
   const [metaDescription, setMetaDescription] = useState(project.description ?? '');
+  const [docConfig, setDocConfig] = useState<DocumentLayoutConfig>(
+    () =>
+      project.documentConfig ?? {
+        pageSize: 'a4',
+        columns: 1,
+        fontSizePt: 12,
+        lineSpacing: 1.5,
+        margins: 'standard',
+        authors: []
+      }
+  );
   const [citationPlacement, setCitationPlacement] =
     useState<CitationPlacement>(defaultCitationPlacement);
   const [viewMode, setViewMode] = useState<EditorViewMode>(defaultViewMode);
@@ -123,6 +147,30 @@ export function SectionEditorView({
   }, [defaultCitationPlacement]);
 
   const [focusMode, setFocusMode] = useState(false);
+  const [targetVenue, setTargetVenue] = useState(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem(`trama:submission:${project.id}`) : null;
+      return raw ? ((JSON.parse(raw) as { venue?: string }).venue ?? '') : '';
+    } catch {
+      return '';
+    }
+  });
+  const [submissionDeadline, setSubmissionDeadline] = useState(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem(`trama:submission:${project.id}`) : null;
+      return raw ? ((JSON.parse(raw) as { deadline?: string }).deadline ?? '') : '';
+    } catch {
+      return '';
+    }
+  });
+  const [sectionStatusMap, setSectionStatusMap] = useState<Record<string, 'draft' | 'needs_citation' | 'reviewed'>>(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem('trama:section-status:v1') : null;
+      return raw ? (JSON.parse(raw) as Record<string, 'draft' | 'needs_citation' | 'reviewed'>) : {};
+    } catch {
+      return {};
+    }
+  });
   const [showHistory, setShowHistory] = useState(false);
   const [bracketTrigger, setBracketTrigger] = useState<{ start: number; query: string } | null>(
     null
@@ -441,11 +489,21 @@ export function SectionEditorView({
   useEffect(() => {
     setMetaTitle(project.title);
     setMetaDescription(project.description ?? '');
-  }, [project.id, project.title, project.description]);
+    setDocConfig(
+      project.documentConfig ?? {
+        pageSize: 'a4',
+        columns: 1,
+        fontSizePt: 12,
+        lineSpacing: 1.5,
+        margins: 'standard',
+        authors: []
+      }
+    );
+  }, [project.id, project.title, project.description, project.documentConfig]);
 
   async function handleSaveProjectMetadata() {
     if (!onUpdateProjectMetadata) return;
-    await onUpdateProjectMetadata(metaTitle, metaDescription);
+    await onUpdateProjectMetadata(metaTitle, metaDescription, project.wordTarget, docConfig);
     setEditingMeta(false);
   }
 
@@ -459,10 +517,11 @@ export function SectionEditorView({
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
-                title="Edit manuscript title and description"
+                title="Document Setup (Page, Authors, Abstract)"
                 onClick={() => setEditingMeta((v) => !v)}
               >
                 <Pencil size={13} />
+                Document Setup
                 Edit Title
               </button>
             )}
@@ -515,12 +574,35 @@ export function SectionEditorView({
           {viewMode === 'full_document' && (
             <button
               className="btn btn-sm btn-primary"
-              onClick={() => window.print()}
+              onClick={() => void printDesktopOrWebWindow()}
               title="Print or Save as PDF"
             >
               <Printer size={14} />
               Save PDF
             </button>
+          )}
+
+          {viewMode !== 'full_document' && activeSection && (
+            <select
+              className="select"
+              style={{ width: 'auto', padding: '4px 8px', fontSize: 12 }}
+              value={sectionStatusMap[activeSection.id] ?? activeSection.status ?? 'draft'}
+              onChange={(e) => {
+                const nextStatus = e.target.value as 'draft' | 'needs_citation' | 'reviewed';
+                setSectionStatusMap((prev) => {
+                  const next = { ...prev, [activeSection.id]: nextStatus };
+                  if (typeof window !== 'undefined' && window.localStorage) {
+                    window.localStorage.setItem('trama:section-status:v1', JSON.stringify(next));
+                  }
+                  return next;
+                });
+              }}
+              title="Section review status"
+            >
+              <option value="draft">Status: Draft</option>
+              <option value="needs_citation">Status: Needs Citation</option>
+              <option value="reviewed">Status: Reviewed</option>
+            </select>
           )}
 
           {viewMode !== 'full_document' && (
@@ -540,20 +622,413 @@ export function SectionEditorView({
           className="card stack"
           style={{ background: 'var(--bg-page)', borderColor: 'var(--accent)', gap: 8 }}
         >
-          <strong style={{ fontSize: 13 }}>Edit Manuscript Title & Description</strong>
-          <input
-            className="input"
-            value={metaTitle}
-            onChange={(e) => setMetaTitle(e.target.value)}
-            placeholder="Manuscript title"
-          />
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <strong style={{ fontSize: 13 }}>Document Setup (Typst-powered, zero code)</strong>
+            <div className="row" style={{ gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setCitationStyle('abnt');
+                  setDocConfig((prev) => ({
+                    ...prev,
+                    pageSize: 'a4',
+                    orientation: 'portrait',
+                    columns: 1,
+                    fontFamily: 'times',
+                    fontSizePt: 12,
+                    lineSpacing: 1.5,
+                    margins: 'abnt'
+                  }));
+                }}
+              >
+                Preset: ABNT
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setCitationStyle('apa');
+                  setDocConfig((prev) => ({
+                    ...prev,
+                    pageSize: 'letter',
+                    orientation: 'portrait',
+                    columns: 1,
+                    fontFamily: 'times',
+                    fontSizePt: 12,
+                    lineSpacing: 2.0,
+                    margins: 'apa'
+                  }));
+                }}
+              >
+                Preset: APA 7
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setCitationStyle('ieee');
+                  setDocConfig((prev) => ({
+                    ...prev,
+                    pageSize: 'letter',
+                    orientation: 'portrait',
+                    columns: 2,
+                    fontFamily: 'times',
+                    fontSizePt: 10,
+                    lineSpacing: 1.0,
+                    margins: 'ieee'
+                  }));
+                }}
+              >
+                Preset: IEEE 2-Col
+              </button>
+              {onImportLaTeX && (
+                <label className="btn btn-sm btn-primary" style={{ cursor: 'pointer' }}>
+                  Import .tex
+                  <input
+                    type="file"
+                    accept=".tex,.latex"
+                    style={{ display: 'none' }}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const raw = await file.text();
+                      await onImportLaTeX(raw);
+                      setEditingMeta(false);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              )}
+            </div>
+          </div>
+
+          <div className="grid-2" style={{ gap: 8 }}>
+            <input
+              className="input"
+              value={metaTitle}
+              onChange={(e) => setMetaTitle(e.target.value)}
+              placeholder="Manuscript title"
+            />
+            <input
+              className="input"
+              value={docConfig.subtitle ?? ''}
+              onChange={(e) => setDocConfig({ ...docConfig, subtitle: e.target.value })}
+              placeholder="Subtitle (optional)"
+            />
+          </div>
           <textarea
             className="textarea"
             rows={2}
             value={metaDescription}
             onChange={(e) => setMetaDescription(e.target.value)}
-            placeholder="Short abstract or project description (optional)"
+            placeholder="Short subtitle or project description (optional)"
           />
+
+          <div className="row" style={{ gap: 8 }}>
+            <div className="field" style={{ flex: 1, minWidth: 110 }}>
+              <label>Page Size</label>
+              <select
+                className="select"
+                value={docConfig.pageSize}
+                onChange={(e) =>
+                  setDocConfig({
+                    ...docConfig,
+                    pageSize: e.target.value as DocumentLayoutConfig['pageSize']
+                  })
+                }
+              >
+                <option value="a4">A4 (210 × 297 mm)</option>
+                <option value="letter">US Letter</option>
+                <option value="a5">A5</option>
+                <option value="legal">US Legal</option>
+                <option value="executive">Executive</option>
+              </select>
+            </div>
+            <div className="field" style={{ flex: 1, minWidth: 100 }}>
+              <label>Orientation</label>
+              <select
+                className="select"
+                value={docConfig.orientation ?? 'portrait'}
+                onChange={(e) =>
+                  setDocConfig({
+                    ...docConfig,
+                    orientation: e.target.value as 'portrait' | 'landscape'
+                  })
+                }
+              >
+                <option value="portrait">Portrait</option>
+                <option value="landscape">Landscape</option>
+              </select>
+            </div>
+            <div className="field" style={{ flex: 1, minWidth: 105 }}>
+              <label>Columns</label>
+              <select
+                className="select"
+                value={docConfig.columns}
+                onChange={(e) =>
+                  setDocConfig({ ...docConfig, columns: Number(e.target.value) as 1 | 2 })
+                }
+              >
+                <option value={1}>1 Column</option>
+                <option value={2}>2 Columns (IEEE)</option>
+              </select>
+            </div>
+            <div className="field" style={{ flex: 1, minWidth: 120 }}>
+              <label>Font Family</label>
+              <select
+                className="select"
+                value={docConfig.fontFamily ?? 'serif'}
+                onChange={(e) =>
+                  setDocConfig({
+                    ...docConfig,
+                    fontFamily: e.target.value as DocumentLayoutConfig['fontFamily']
+                  })
+                }
+              >
+                <option value="serif">Computer Modern / Serif</option>
+                <option value="times">Times New Roman</option>
+                <option value="palatino">Palatino</option>
+                <option value="garamond">EB Garamond</option>
+                <option value="sans">Helvetica / Sans</option>
+              </select>
+            </div>
+            <div className="field" style={{ flex: 1, minWidth: 85 }}>
+              <label>Font Size</label>
+              <select
+                className="select"
+                value={docConfig.fontSizePt}
+                onChange={(e) =>
+                  setDocConfig({
+                    ...docConfig,
+                    fontSizePt: Number(e.target.value) as 9 | 10 | 11 | 12
+                  })
+                }
+              >
+                <option value={9}>9 pt</option>
+                <option value={10}>10 pt</option>
+                <option value={11}>11 pt</option>
+                <option value={12}>12 pt</option>
+              </select>
+            </div>
+            <div className="field" style={{ flex: 1, minWidth: 100 }}>
+              <label>Line Spacing</label>
+              <select
+                className="select"
+                value={docConfig.lineSpacing}
+                onChange={(e) =>
+                  setDocConfig({
+                    ...docConfig,
+                    lineSpacing: Number(e.target.value) as 1.0 | 1.5 | 2.0
+                  })
+                }
+              >
+                <option value={1.0}>1.0 (Single)</option>
+                <option value={1.5}>1.5 (ABNT)</option>
+                <option value={2.0}>2.0 (APA)</option>
+              </select>
+            </div>
+            <div className="field" style={{ flex: 1, minWidth: 135 }}>
+              <label>Margins</label>
+              <select
+                className="select"
+                value={docConfig.margins}
+                onChange={(e) =>
+                  setDocConfig({
+                    ...docConfig,
+                    margins: e.target.value as DocumentLayoutConfig['margins']
+                  })
+                }
+              >
+                <option value="abnt">ABNT (3cm / 2cm)</option>
+                <option value="apa">APA 7 (1in / 2.54cm)</option>
+                <option value="ieee">IEEE (0.75in / 0.625in)</option>
+                <option value="standard">Standard (2.5cm)</option>
+                <option value="compact">Compact (1.5cm)</option>
+                <option value="wide">Wide (3.5cm)</option>
+              </select>
+            </div>
+          </div>
+          <div className="row" style={{ gap: 10 }}>
+            <div className="field" style={{ flex: 1, minWidth: 130 }}>
+              <label>Language (Typst / LaTeX)</label>
+              <select
+                className="select"
+                value={docConfig.language ?? 'english'}
+                onChange={(e) =>
+                  setDocConfig({
+                    ...docConfig,
+                    language: e.target.value as 'english' | 'portuguese' | 'spanish'
+                  })
+                }
+              >
+                <option value="english">English</option>
+                <option value="portuguese">Português</option>
+                <option value="spanish">Español</option>
+              </select>
+            </div>
+            <div className="field" style={{ flex: 1, minWidth: 150 }}>
+              <label>Date (optional)</label>
+              <input
+                className="input"
+                placeholder="e.g., December 2026"
+                value={docConfig.dateText ?? ''}
+                onChange={(e) => setDocConfig({ ...docConfig, dateText: e.target.value })}
+              />
+            </div>
+            <label className="row" style={{ gap: 6, fontSize: 12, cursor: 'pointer', marginTop: 18 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(docConfig.includeToc)}
+                onChange={(e) => setDocConfig({ ...docConfig, includeToc: e.target.checked })}
+              />
+              Include Table of Contents
+            </label>
+          </div>
+
+          <div className="stack" style={{ gap: 6 }}>
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <strong style={{ fontSize: 12.5 }}>Authors & Co-authors</strong>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() =>
+                  setDocConfig((prev) => ({
+                    ...prev,
+                    authors: [
+                      ...prev.authors,
+                      { id: createId('auth'), name: '', affiliation: '', email: '', corresponding: false }
+                    ]
+                  }))
+                }
+              >
+                <Plus size={13} />
+                Add Author
+              </button>
+            </div>
+            {docConfig.authors.map((auth, idx) => (
+              <div key={auth.id} className="row" style={{ gap: 6 }}>
+                <input
+                  className="input"
+                  style={{ flex: 1.2, minWidth: 140 }}
+                  placeholder={`Author ${idx + 1} name`}
+                  value={auth.name}
+                  onChange={(e) =>
+                    setDocConfig((prev) => ({
+                      ...prev,
+                      authors: prev.authors.map((a) =>
+                        a.id === auth.id ? { ...a, name: e.target.value } : a
+                      )
+                    }))
+                  }
+                />
+                <input
+                  className="input"
+                  style={{ flex: 1.2, minWidth: 140 }}
+                  placeholder="Affiliation / University"
+                  value={auth.affiliation ?? ''}
+                  onChange={(e) =>
+                    setDocConfig((prev) => ({
+                      ...prev,
+                      authors: prev.authors.map((a) =>
+                        a.id === auth.id ? { ...a, affiliation: e.target.value } : a
+                      )
+                    }))
+                  }
+                />
+                <input
+                  className="input"
+                  style={{ flex: 1, minWidth: 120 }}
+                  placeholder="Email or ORCID"
+                  value={auth.email ?? ''}
+                  onChange={(e) =>
+                    setDocConfig((prev) => ({
+                      ...prev,
+                      authors: prev.authors.map((a) =>
+                        a.id === auth.id ? { ...a, email: e.target.value } : a
+                      )
+                    }))
+                  }
+                />
+                <label className="row" style={{ gap: 4, fontSize: 11.5, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(auth.corresponding)}
+                    onChange={(e) =>
+                      setDocConfig((prev) => ({
+                        ...prev,
+                        authors: prev.authors.map((a) =>
+                          a.id === auth.id ? { ...a, corresponding: e.target.checked } : a
+                        )
+                      }))
+                    }
+                  />
+                  Corr.
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  style={{ color: 'var(--danger)' }}
+                  aria-label="Remove author"
+                  onClick={() =>
+                    setDocConfig((prev) => ({
+                      ...prev,
+                      authors: prev.authors.filter((a) => a.id !== auth.id)
+                    }))
+                  }
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <textarea
+            className="textarea"
+            rows={2}
+            value={docConfig.abstractText ?? ''}
+            onChange={(e) => setDocConfig({ ...docConfig, abstractText: e.target.value })}
+            placeholder="Abstract (optional — rendered in Full Paper, Typst PDF, and Word)"
+          />
+          <input
+            className="input"
+            value={docConfig.keywords ?? ''}
+            onChange={(e) => setDocConfig({ ...docConfig, keywords: e.target.value })}
+            placeholder="Keywords (comma-separated, e.g., open innovation, knowledge graphs)"
+          />
+          <div className="grid-2" style={{ gap: 8 }}>
+            <input
+              className="input"
+              value={targetVenue}
+              onChange={(e) => {
+                const v = e.target.value;
+                setTargetVenue(v);
+                if (typeof window !== 'undefined' && window.localStorage) {
+                  window.localStorage.setItem(
+                    `trama:submission:${project.id}`,
+                    JSON.stringify({ venue: v, deadline: submissionDeadline })
+                  );
+                }
+              }}
+              placeholder="Target journal or conference (e.g., CHI 2026)"
+            />
+            <input
+              type="date"
+              className="input"
+              value={submissionDeadline}
+              onChange={(e) => {
+                const d = e.target.value;
+                setSubmissionDeadline(d);
+                if (typeof window !== 'undefined' && window.localStorage) {
+                  window.localStorage.setItem(
+                    `trama:submission:${project.id}`,
+                    JSON.stringify({ venue: targetVenue, deadline: d })
+                  );
+                }
+              }}
+              title="Submission deadline"
+            />
+          </div>
           <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
             <button
               type="button"
@@ -580,11 +1055,63 @@ export function SectionEditorView({
       {viewMode === 'full_document' ? (
         <div
           className="card stack printable-manuscript"
-          style={{ padding: '28px 34px', maxWidth: 860, margin: '0 auto', width: '100%' }}
+          style={{
+            padding:
+              docConfig.margins === 'abnt'
+                ? '36px 30px 26px 36px'
+                : docConfig.margins === 'apa'
+                  ? '32px 32px'
+                  : docConfig.margins === 'ieee'
+                    ? '24px 20px'
+                    : docConfig.margins === 'wide'
+                      ? '40px 44px'
+                      : docConfig.margins === 'compact'
+                        ? '20px 22px'
+                        : '28px 34px',
+            maxWidth:
+              docConfig.orientation === 'landscape'
+                ? 1040
+                : docConfig.pageSize === 'a4'
+                  ? 820
+                  : docConfig.pageSize === 'a5'
+                    ? 620
+                    : 860,
+            fontFamily:
+              docConfig.fontFamily === 'sans'
+                ? 'var(--font-sans)'
+                : docConfig.fontFamily === 'times'
+                  ? '"Times New Roman", Georgia, serif'
+                  : docConfig.fontFamily === 'palatino'
+                    ? '"Palatino Linotype", Palatino, Georgia, serif'
+                    : docConfig.fontFamily === 'garamond'
+                      ? 'Garamond, Georgia, serif'
+                      : 'var(--font-serif)',
+            fontSize: `${docConfig.fontSizePt}pt`,
+            lineHeight: docConfig.lineSpacing,
+            margin: '0 auto',
+            width: '100%'
+          }}
         >
-          <h1 style={{ margin: 0, fontFamily: 'var(--font-serif)', textAlign: 'center' }}>
+          <h1 style={{ margin: 0, fontFamily: 'inherit', textAlign: 'center' }}>
             {project.title}
           </h1>
+          {docConfig.subtitle?.trim() && (
+            <div style={{ textAlign: 'center', fontSize: '1.08em', color: 'var(--text-secondary)' }}>
+              {docConfig.subtitle}
+            </div>
+          )}
+          {docConfig.authors.length > 0 && (
+            <div style={{ textAlign: 'center', fontSize: '0.92em', color: 'var(--text-secondary)' }}>
+              {docConfig.authors.map((a: AuthorEntry, i: number) => (
+                <span key={a.id}>
+                  {i > 0 ? ' • ' : ''}
+                  <strong>{a.name}</strong>
+                  {a.corresponding ? '*' : ''}
+                  {a.affiliation ? ` (${a.affiliation})` : ''}
+                </span>
+              ))}
+            </div>
+          )}
           {project.description && (
             <p
               style={{
@@ -597,8 +1124,33 @@ export function SectionEditorView({
               {project.description}
             </p>
           )}
+          {docConfig.abstractText?.trim() && (
+            <div
+              style={{
+                padding: '10px 14px',
+                background: 'var(--bg-page)',
+                borderRadius: 'var(--radius-sm)',
+                fontSize: '0.92em'
+              }}
+            >
+              <strong>Abstract: </strong>
+              {docConfig.abstractText}
+              {docConfig.keywords?.trim() && (
+                <div style={{ marginTop: 4 }}>
+                  <strong>Keywords: </strong>
+                  {docConfig.keywords}
+                </div>
+              )}
+            </div>
+          )}
           <hr style={{ border: 'none', borderTop: '1px solid var(--border)', width: '100%' }} />
 
+          <div
+            style={{
+              columnCount: docConfig.columns,
+              columnGap: 24
+            }}
+          >
           {orderedSections.map((sec) => {
             const sectionNumericOrder = new Map(fullDocumentNumericOrder);
             const offsets = sectionMediaOffsets.get(sec.id) ?? { figureOffset: 0, tableOffset: 0 };
@@ -607,8 +1159,10 @@ export function SectionEditorView({
                 <h2
                   style={{
                     margin: '8px 0 2px',
-                    fontFamily: 'var(--font-serif)',
+                    fontFamily: 'inherit',
                     fontSize: 19,
+                    breakAfter: 'avoid',
+                    pageBreakAfter: 'avoid',
                     textAlign: styleMeta.centeredLevel1 ? 'center' : 'left'
                   }}
                 >
@@ -633,6 +1187,7 @@ export function SectionEditorView({
               </section>
             );
           })}
+          </div>
 
           {(mediaLists.figures.length > 0 || mediaLists.tables.length > 0) && (
             <>
@@ -951,6 +1506,14 @@ export function SectionEditorView({
                         }}
                       />
                     </label>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      title="Insert Page Break (---pagebreak---)"
+                      onClick={() => applyFormat('\n\n---pagebreak---\n\n', '', '')}
+                    >
+                      Page Break
+                    </button>
                     <button
                       type="button"
                       className="btn btn-sm btn-ghost"
@@ -1361,6 +1924,11 @@ export function SectionEditorView({
                       <span className="topbar-meta">
                         {wordCount} words{activeSection.wordTarget ? ` / ${activeSection.wordTarget}` : ''} • Total: {totalProjectWords} words • {draftContent.length} chars
                       </span>
+                      {activeSection.wordTarget && wordCount >= activeSection.wordTarget && (
+                        <span className="badge badge-success" style={{ fontSize: 11 }}>
+                          Goal reached
+                        </span>
+                      )}
                       {onUpdateSectionWordTarget && (
                         <input
                           type="number"

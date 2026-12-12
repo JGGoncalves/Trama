@@ -13,7 +13,7 @@ interface OnboardingModalProps {
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   onCreateProject: (title: string, template: ProjectTemplateKind) => Promise<void>;
-  onStartWithSample: () => void;
+  onStartWithSample: (title?: string) => Promise<void> | void;
   onOpenObsidianImport: () => void;
   onClose: () => void;
 }
@@ -199,19 +199,40 @@ export function OnboardingModal({
             type="button"
             className="card stack"
             style={{ textAlign: 'left', cursor: 'pointer', gap: 6 }}
-            onClick={() => {
-              onStartWithSample();
+            onClick={async () => {
+              await onStartWithSample(projectTitle.trim() || undefined);
               onClose();
             }}
           >
             <div className="row" style={{ gap: 8 }}>
               <BookOpen size={16} />
-              <strong style={{ fontSize: 13.5 }}>Explore Sample Project</strong>
+              <strong style={{ fontSize: 13.5 }}>Load Sample Project (Optional)</strong>
             </div>
             <span className="topbar-meta">
-              Try the pre-loaded paper with references, PDF highlights, graph, and citations.
+              Loads an open-access paper (arXiv) with sample notes, graph links, and citations.
             </span>
           </button>
+        </div>
+
+        <div
+          className="card stack"
+          style={{ background: 'var(--bg-page)', padding: '10px 12px', gap: 6 }}
+        >
+          <strong style={{ fontSize: 12.5 }}>Quick-Start Guide</strong>
+          <div className="grid-2" style={{ gap: 8, fontSize: 12 }}>
+            <div>
+              <strong>1. Library:</strong> Add or discover open-access papers and download PDFs.
+            </div>
+            <div>
+              <strong>2. PDF Reader:</strong> Highlight passages to classify quotes or paraphrases.
+            </div>
+            <div>
+              <strong>3. Atomic Notes:</strong> Refine ideas, add observations, and view Synthesis Matrix.
+            </div>
+            <div>
+              <strong>4. Editor:</strong> Type <code>[@</code> to cite inline and export to APA/ABNT/IEEE.
+            </div>
+          </div>
         </div>
       </div>
     </div>

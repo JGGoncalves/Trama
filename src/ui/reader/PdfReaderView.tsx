@@ -13,6 +13,7 @@ import {
   Plus,
   Search,
   Send,
+  Trash2,
   X,
   ZoomIn,
   ZoomOut
@@ -38,6 +39,7 @@ interface PdfReaderViewProps {
   initialRefId?: string;
   initialPage?: number;
   onAddNoteCard: (input: CreateNoteCardInput) => Promise<unknown>;
+  onRemoveNoteCard?: (id: string) => Promise<void>;
   onSaveAndCiteInSection: (input: CreateNoteCardInput, sectionId: string) => Promise<void>;
   onCiteExistingCardInSection: (card: NoteCard, sectionId: string) => Promise<void>;
   onPdfAttached?: (refId: string) => void;
@@ -55,9 +57,117 @@ const TYPE_LABELS: Record<NoteCardType, string> = {
 
 interface HighlightPopupState {
   text: string;
+  originalText: string;
   page: number;
   type: NoteCardType;
   reason: string;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function findHighlightRangeInSpan(
+  spanRaw: string,
+  noteRaw: string,
+  allowKeywordFallback = true
+): { start: number; end: number } | null {
+  const spanLower = spanRaw.toLowerCase();
+  const trimmedSpan = spanLower.trim();
+  if (trimmedSpan.length < 4) return null;
+
+  const parts = noteRaw
+    .split(/\s*\[\.\.\.\]\s*/)
+    .map((p) => p.trim())
+    .filter((p) => p.length >= 4);
+
+  for (const part of parts) {
+    const partLower = part.toLowerCase();
+
+    // 1. Entire span is inside the note
+    if (partLower.includes(trimmedSpan)) {
+      return { start: 0, end: spanRaw.length };
+    }
+
+    // 2. Entire note part is inside this single span
+    const fullIdx = spanLower.indexOf(partLower);
+    if (fullIdx !== -1) {
+      return { start: fullIdx, end: fullIdx + partLower.length };
+    }
+
+    // 3. Note starts inside this span (suffix of span == prefix of note)
+    const minOverlap = Math.min(12, partLower.length);
+    for (let len = Math.min(spanLower.length, partLower.length); len >= minOverlap; len -= 1) {
+      const prefix = partLower.slice(0, len);
+      const idx = spanLower.indexOf(prefix);
+      if (idx !== -1 && idx + len >= spanLower.trimEnd().length - 2) {
+        return { start: idx, end: spanRaw.length };
+      }
+    }
+
+    // 4. Note ends inside this span (prefix of span == suffix of note)
+    for (let len = Math.min(spanLower.length, partLower.length); len >= Math.min(8, partLower.length); len -= 1) {
+      const suffix = partLower.slice(partLower.length - len);
+      const trimmedLead = spanLower.length - spanLower.trimStart().length;
+      if (spanLower.slice(trimmedLead).startsWith(suffix)) {
+        return { start: trimmedLead, end: trimmedLead + len };
+      }
+    }
+  }
+
+  if (!allowKeywordFallback) return null;
+
+  // 5. Paraphrase / analytical note fallback: 2+ meaningful keywords (>= 6 chars) in the same span
+  const keywords = Array.from(
+    new Set(
+      noteRaw
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 6)
+    )
+  );
+  if (keywords.length >= 2) {
+    let minIdx = Number.POSITIVE_INFINITY;
+    let maxEnd = -1;
+    let hits = 0;
+    for (const kw of keywords) {
+      const idx = spanLower.indexOf(kw);
+      if (idx !== -1) {
+        hits += 1;
+        if (idx < minIdx) minIdx = idx;
+        if (idx + kw.length > maxEnd) maxEnd = idx + kw.length;
+      }
+    }
+    if (hits >= 2 && minIdx < maxEnd) {
+      return { start: minIdx, end: maxEnd };
+    }
+  }
+
+  return null;
+}
+
+function applySpanMark(
+  span: HTMLElement,
+  range: { start: number; end: number } | null,
+  bgColor: string
+) {
+  if (!span.dataset.origText) {
+    span.dataset.origText = span.textContent ?? '';
+  }
+  const orig = span.dataset.origText;
+  span.style.backgroundColor = '';
+  if (!range || range.start >= range.end) {
+    if (span.textContent !== orig) span.textContent = orig;
+    return;
+  }
+  const before = orig.slice(0, range.start);
+  const mid = orig.slice(range.start, range.end);
+  const after = orig.slice(range.end);
+  span.innerHTML = `${escapeHtml(before)}<mark style="background:${bgColor};color:transparent;border-radius:2px;padding:0;">${escapeHtml(mid)}</mark>${escapeHtml(after)}`;
 }
 
 export function PdfReaderView({
@@ -67,6 +177,7 @@ export function PdfReaderView({
   initialRefId,
   initialPage,
   onAddNoteCard,
+  onRemoveNoteCard,
   onSaveAndCiteInSection,
   onCiteExistingCardInSection,
   onPdfAttached,
@@ -90,6 +201,7 @@ export function PdfReaderView({
   const [loadingPdf, setLoadingPdf] = useState(false);
 
   const [highlightPopup, setHighlightPopup] = useState<HighlightPopupState | null>(null);
+  const [stagedPassages, setStagedPassages] = useState<Array<{ text: string; page: number }>>([]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showManualForm, setShowManualForm] = useState(false);
   const [cardType, setCardType] = useState<NoteCardType>('citacao_direta');
@@ -99,6 +211,7 @@ export function PdfReaderView({
   const [formError, setFormError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [pdfSearchQuery, setPdfSearchQuery] = useState('');
+  const [activeNoteHighlight, setActiveNoteHighlight] = useState<{ page?: number; text: string } | null>(null);
   const [pdfSearchMatches, setPdfSearchMatches] = useState<number[]>([]);
   const [pdfSearchIndex, setPdfSearchIndex] = useState(0);
 
@@ -241,27 +354,25 @@ export function PdfReaderView({
         });
         await textLayer.render();
 
-        // Highlight saved note passages and search matches on this page's TextLayer
+        // Highlight saved note passages on this page's TextLayer
         const pageNotes = noteCards.filter(
           (c) => c.referenceId === selectedRefId && extractPageNumber(c.location) === pageNum
         );
-        const searchLower = pdfSearchQuery.trim().toLowerCase();
-        if (pageNotes.length > 0 || searchLower.length >= 2) {
-          const spans = Array.from(textLayerDiv.querySelectorAll('span'));
+        if (pageNotes.length > 0) {
+          const spans = Array.from(textLayerDiv.querySelectorAll<HTMLElement>('span'));
           for (const span of spans) {
-            const spanText = (span.textContent ?? '').trim().toLowerCase();
-            if (spanText.length < 3) continue;
-            if (searchLower.length >= 2 && spanText.includes(searchLower)) {
-              span.style.backgroundColor = 'rgba(222, 132, 59, 0.42)';
-              span.style.borderRadius = '2px';
-            } else if (
-              pageNotes.some((n) => {
-                const norm = n.content.toLowerCase();
-                return norm.includes(spanText) && spanText.length >= 6;
-              })
-            ) {
-              span.style.backgroundColor = 'rgba(255, 224, 102, 0.45)';
-              span.style.borderRadius = '2px';
+            const orig = span.dataset.origText ?? span.textContent ?? '';
+            if (orig.trim().length < 4) continue;
+            for (const n of pageNotes) {
+              const range = findHighlightRangeInSpan(
+                orig,
+                n.sourceQuote ?? n.content,
+                !n.sourceQuote && n.type !== 'citacao_direta'
+              );
+              if (range) {
+                applySpanMark(span, range, 'rgba(255, 224, 102, 0.45)');
+                break;
+              }
             }
           }
         }
@@ -275,7 +386,61 @@ export function PdfReaderView({
     return () => {
       cancelled = true;
     };
-  }, [pdfDoc, scale, noteCards, selectedRefId, pdfSearchQuery, initialPage]);
+  }, [pdfDoc, scale, noteCards, selectedRefId, initialPage]);
+
+  // Apply search & clicked-note highlights without re-rendering PDF canvases
+  useEffect(() => {
+    const container = pagesContainerRef.current;
+    if (!container) return;
+    const searchLower = pdfSearchQuery.trim().toLowerCase();
+    const noteNorm = activeNoteHighlight?.text.trim().toLowerCase() ?? '';
+    const notePage = activeNoteHighlight?.page;
+
+    const wrappers = Array.from(container.querySelectorAll<HTMLElement>('[data-page-number]'));
+    for (const wrapper of wrappers) {
+      const pageNum = Number(wrapper.getAttribute('data-page-number'));
+      const pageNotes = noteCards.filter(
+        (c) => c.referenceId === selectedRefId && extractPageNumber(c.location) === pageNum
+      );
+      const spans = Array.from(wrapper.querySelectorAll<HTMLElement>('.textLayer span'));
+      for (const span of spans) {
+        const rawSpan = span.dataset.origText ?? span.textContent ?? '';
+        const spanLower = rawSpan.toLowerCase();
+        if (rawSpan.trim().length < 3) {
+          applySpanMark(span, null, '');
+          continue;
+        }
+        if (searchLower.length >= 2) {
+          const sIdx = spanLower.indexOf(searchLower);
+          if (sIdx !== -1) {
+            applySpanMark(
+              span,
+              { start: sIdx, end: sIdx + searchLower.length },
+              'rgba(222, 132, 59, 0.45)'
+            );
+            continue;
+          }
+        }
+        if (noteNorm.length >= 6 && (!notePage || notePage === pageNum)) {
+          const activeRange = findHighlightRangeInSpan(rawSpan, noteNorm);
+          if (activeRange) {
+            applySpanMark(span, activeRange, 'rgba(222, 132, 59, 0.45)');
+            continue;
+          }
+        }
+        let savedRange: { start: number; end: number } | null = null;
+        for (const n of pageNotes) {
+          savedRange = findHighlightRangeInSpan(
+            rawSpan,
+            n.sourceQuote ?? n.content,
+            !n.sourceQuote && n.type !== 'citacao_direta'
+          );
+          if (savedRange) break;
+        }
+        applySpanMark(span, savedRange, 'rgba(255, 224, 102, 0.45)');
+      }
+    }
+  }, [pdfSearchQuery, activeNoteHighlight, noteCards, selectedRefId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -342,7 +507,7 @@ export function PdfReaderView({
     const clamped = Math.max(1, numPages > 0 ? Math.min(page, numPages) : page);
     setVisiblePage(clamped);
     const el = pagesContainerRef.current?.querySelector(`[data-page-number="${clamped}"]`);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el?.scrollIntoView({ behavior: 'auto', block: 'start' });
   }
 
   function handlePdfTextSelection() {
@@ -363,9 +528,14 @@ export function PdfReaderView({
       if (Number.isInteger(parsed) && parsed > 0) detectedPage = parsed;
     }
 
-    const classification = classifyHighlightedText(selText);
+    const combinedText =
+      stagedPassages.length > 0
+        ? [...stagedPassages.map((p) => p.text), selText].join(' [...] ')
+        : selText;
+    const classification = classifyHighlightedText(combinedText);
     setHighlightPopup({
-      text: selText,
+      text: combinedText,
+      originalText: combinedText,
       page: detectedPage,
       type: classification.suggestedType,
       reason: classification.reason
@@ -378,6 +548,7 @@ export function PdfReaderView({
       referenceId: selectedRefId,
       type: highlightPopup.type,
       content: highlightPopup.text,
+      sourceQuote: highlightPopup.originalText,
       location: `p. ${highlightPopup.page}`,
       concepts: conceptsInput
         .split(',')
@@ -395,6 +566,7 @@ export function PdfReaderView({
     }
 
     setHighlightPopup(null);
+    setStagedPassages([]);
     window.getSelection()?.removeAllRanges();
   }
 
@@ -491,20 +663,36 @@ export function PdfReaderView({
           </button>
         </div>
 
-        <p
-          style={{
-            margin: 0,
-            fontSize: 12.5,
-            fontStyle: 'italic',
-            color: 'var(--text-secondary)',
-            maxHeight: 68,
-            overflow: 'hidden'
-          }}
-        >
-          &ldquo;{highlightPopup.text}&rdquo;
-        </p>
+        <textarea
+          className="textarea"
+          rows={3}
+          style={{ fontSize: 12.5, lineHeight: 1.45 }}
+          value={highlightPopup.text}
+          onChange={(e) =>
+            setHighlightPopup({
+              ...highlightPopup,
+              text: e.target.value
+            })
+          }
+          title="Edit passage or rewrite as a paraphrase before saving"
+        />
 
         <div className="row" style={{ gap: 6 }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            title="Pin this passage and select another part of the PDF to combine into one quote"
+            onClick={() => {
+              setStagedPassages((prev) =>
+                prev.length === 0
+                  ? [{ text: highlightPopup.text, page: highlightPopup.page }]
+                  : prev
+              );
+              setStatusMsg('Passage pinned — select another passage in the PDF to append with [...]');
+            }}
+          >
+            + Append
+          </button>
           <button
             type="button"
             className="btn btn-sm btn-primary"
@@ -699,7 +887,7 @@ export function PdfReaderView({
                 padding: 16
               }}
             />
-          ) : (
+          ) : loadingPdf ? null : (
             <div
               style={{
                 height: 'calc(100vh - 230px)',
@@ -765,6 +953,27 @@ export function PdfReaderView({
               </button>
             </div>
 
+            {orderedSections.length > 0 && (
+              <div className="row" style={{ gap: 6 }}>
+                <span className="topbar-meta" style={{ fontSize: 11.5 }}>
+                  Cite target:
+                </span>
+                <select
+                  className="select"
+                  style={{ flex: 1, padding: '4px 8px', fontSize: 12 }}
+                  value={targetSectionId}
+                  onChange={(e) => setTargetSectionId(e.target.value)}
+                  title="Target Editor section for Cite buttons"
+                >
+                  {orderedSections.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.order + 1}. {s.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             {showManualForm && (
               <form
                 className="stack"
@@ -824,7 +1033,16 @@ export function PdfReaderView({
                       background: 'var(--bg-subtle)',
                       display: 'flex',
                       flexDirection: 'column',
-                      gap: 6
+                      gap: 6,
+                      cursor: 'pointer'
+                    }}
+                    title="Click to jump to this page in the PDF"
+                    onClick={() => {
+                      if (pageNum) scrollToPage(pageNum);
+                      setActiveNoteHighlight({
+                        page: pageNum ?? undefined,
+                        text: (card.sourceQuote ?? card.content).replace(/\s+/g, ' ').trim()
+                      });
                     }}
                   >
                     <div className="row" style={{ justifyContent: 'space-between' }}>
@@ -843,13 +1061,33 @@ export function PdfReaderView({
                           <button
                             type="button"
                             className="btn btn-sm"
-                            onClick={async () => {
+                            title={`Insert into ${orderedSections.find((s) => s.id === targetSectionId)?.title ?? 'Editor'}`}
+                            onClick={async (e) => {
+                              e.stopPropagation();
                               await onCiteExistingCardInSection(card, targetSectionId);
-                              setStatusMsg('Citation sent to Editor.');
+                              const secTitle =
+                                orderedSections.find((s) => s.id === targetSectionId)?.title ??
+                                'Editor';
+                              setStatusMsg(`Citation sent to "${secTitle}" in Editor.`);
                             }}
                           >
                             <Send size={12} />
                             Cite
+                          </button>
+                        )}
+                        {onRemoveNoteCard && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            style={{ color: 'var(--danger)', padding: '4px 6px' }}
+                            title="Delete note"
+                            aria-label="Delete note"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              await onRemoveNoteCard(card.id);
+                            }}
+                          >
+                            <Trash2 size={12} />
                           </button>
                         )}
                       </div>

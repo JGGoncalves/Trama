@@ -70,6 +70,8 @@ export interface NoteCard {
   referenceId: string;
   type: NoteCardType;
   content: string;
+  sourceQuote?: string;
+  observation?: string;
   location?: string;
   concepts: string[];
   createdAt: string;
@@ -89,15 +91,43 @@ export interface SectionRevision {
   content: string;
 }
 
+export type SectionReviewStatus = 'draft' | 'needs_citation' | 'reviewed';
+
 export interface Section {
   id: string;
   title: string;
   order: number;
   content: string;
+  status?: SectionReviewStatus;
   wordTarget?: number;
   links: SectionCitationLink[];
   revisions?: SectionRevision[];
   updatedAt: string;
+}
+
+export interface AuthorEntry {
+  id: string;
+  name: string;
+  affiliation?: string;
+  email?: string;
+  corresponding?: boolean;
+}
+
+export interface DocumentLayoutConfig {
+  pageSize: 'a4' | 'letter' | 'a5' | 'legal' | 'executive';
+  orientation?: 'portrait' | 'landscape';
+  columns: 1 | 2;
+  fontFamily?: 'serif' | 'times' | 'palatino' | 'sans' | 'garamond';
+  fontSizePt: 9 | 10 | 11 | 12;
+  lineSpacing: 1.0 | 1.5 | 2.0;
+  margins: 'abnt' | 'apa' | 'ieee' | 'standard' | 'compact' | 'wide';
+  subtitle?: string;
+  dateText?: string;
+  language?: 'english' | 'portuguese' | 'spanish';
+  includeToc?: boolean;
+  authors: AuthorEntry[];
+  abstractText?: string;
+  keywords?: string;
 }
 
 export interface ResearchProject {
@@ -105,6 +135,7 @@ export interface ResearchProject {
   id: string;
   title: string;
   description?: string;
+  documentConfig?: DocumentLayoutConfig;
   wordTarget?: number;
   references: Reference[];
   noteCards: NoteCard[];
@@ -245,6 +276,8 @@ export interface CreateNoteCardInput {
   referenceId: string;
   type: NoteCardType;
   content: string;
+  sourceQuote?: string;
+  observation?: string;
   location?: string;
   concepts?: string[];
 }
@@ -256,6 +289,8 @@ export function createNoteCard(input: CreateNoteCardInput): NoteCard {
     referenceId: input.referenceId,
     type: input.type,
     content: input.content.trim(),
+    sourceQuote: input.sourceQuote?.trim() || undefined,
+    observation: input.observation?.trim() || undefined,
     location: input.location?.trim() || undefined,
     concepts: normalizeTags(input.concepts ?? []),
     createdAt: now,

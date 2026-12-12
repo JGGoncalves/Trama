@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { setDesktopActiveProject } from '../../data/adapters/desktopBridge';
 import {
+  createId,
   createProjectFromTemplate,
   type CreateNoteCardInput,
   type CreateReferenceInput,
+  type DocumentLayoutConfig,
   type NoteCard,
   type NoteCardType,
   type NoteRelationKind,
@@ -20,6 +22,8 @@ import { getTauriBridge } from '../../data/adapters/desktopBridge';
 import { LocalStorageAdapter } from '../../data/adapters/localStorageAdapter';
 import { TauriFileAdapter } from '../../data/adapters/tauriAdapter';
 import { ProjectRepository } from '../../data/repository/projectRepository';
+import { importLaTeXToProject } from '../../domain/import/latexImporter';
+import { createOpenAccessSampleProject } from '../../data/seed/openAccessSampleProject';
 
 export function useProjectStore() {
   const repository = useMemo(() => {
@@ -168,6 +172,7 @@ export function useProjectStore() {
         referenceId?: string;
         type?: NoteCardType;
         content?: string;
+        observation?: string;
         location?: string;
         concepts?: string[];
       }
@@ -281,14 +286,20 @@ export function useProjectStore() {
   }, [repository, syncWorkspaceIndex]);
 
   const updateProjectMetadata = useCallback(
-    async (title: string, description?: string, wordTarget?: number) => {
+    async (
+      title: string,
+      description?: string,
+      wordTarget?: number,
+      documentConfig?: DocumentLayoutConfig
+    ) => {
       const current = projectRef.current;
       if (!current) return;
       const updated = await repository.updateProjectMetadata(
         current,
         title,
         description,
-        wordTarget
+        wordTarget,
+        documentConfig
       );
       commitProject(updated);
       syncWorkspaceIndex(updated);
@@ -435,6 +446,45 @@ export function useProjectStore() {
     [workspaces, switchWorkspace]
   );
 
+  const importLaTeX = useCallback(
+    async (rawTex: string) => {
+      const current = projectRef.current;
+      if (!current) return;
+      const parsed = importLaTeXToProject(rawTex);
+      const updated = await repository.save({
+        ...current,
+        title: parsed.title || current.title,
+        documentConfig: parsed.documentConfig,
+        sections: parsed.sections
+      });
+      commitProject(updated);
+      syncWorkspaceIndex(updated);
+    },
+    [repository, commitProject, syncWorkspaceIndex]
+  );
+
+  const loadSampleWorkspace = useCallback(
+    async (customTitle?: string) => {
+      const seed = createOpenAccessSampleProject();
+      const existing = workspaces.find((w) => w.id === seed.id);
+      if (!customTitle?.trim() && existing) {
+        await switchWorkspace(existing.id);
+        return;
+      }
+      const targetTitle = customTitle?.trim() || seed.title;
+      const sample: ResearchProject = {
+        ...seed,
+        id: customTitle?.trim() || existing ? createId('proj') : seed.id,
+        title: targetTitle
+      };
+      await setDesktopActiveProject(sample.title);
+      const saved = await repository.save(sample);
+      setProject(saved);
+      syncWorkspaceIndex(saved);
+    },
+    [repository, syncWorkspaceIndex, workspaces, switchWorkspace]
+  );
+
   return {
     project,
     workspaces,
@@ -464,6 +514,8 @@ export function useProjectStore() {
     saveSectionRevision,
     restoreSectionRevision,
     createWorkspace,
+    importLaTeX,
+    loadSampleWorkspace,
     switchWorkspace,
     deleteWorkspace,
     importObsidianFiles,

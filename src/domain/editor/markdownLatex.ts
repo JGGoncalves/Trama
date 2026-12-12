@@ -38,6 +38,7 @@ export type MarkdownBlock =
   | { type: 'code_block'; language: string; code: string }
   | { type: 'math_block'; latex: string; display: string }
   | { type: 'hr' }
+  | { type: 'page_break' }
   | { type: 'footnotes'; items: Array<{ id: string; number: number; tokens: InlineToken[] }> };
 
 function splitTableRow(line: string): string[] {
@@ -339,7 +340,10 @@ export function parseMarkdownLatexBlocks(
   input: string,
   options?: { figureOffset?: number; tableOffset?: number }
 ): MarkdownBlock[] {
-  const rawLines = input.replace(/\r\n/g, '\n').split('\n');
+  const rawLines = input
+    .replace(/\r\n/g, '\n')
+    .replace(/\s*---pagebreak---\s*/gi, '\n\n---pagebreak---\n\n')
+    .split('\n');
   const footnoteDefs = new Map<string, string>();
   const lines: string[] = [];
   for (const rawLine of rawLines) {
@@ -361,6 +365,12 @@ export function parseMarkdownLatexBlocks(
     const trimmed = line.trim();
 
     if (!trimmed) {
+      i += 1;
+      continue;
+    }
+
+    if (/^---pagebreak---$/i.test(trimmed)) {
+      blocks.push({ type: 'page_break' });
       i += 1;
       continue;
     }
@@ -638,7 +648,10 @@ function convertInlineMarkdownToLaTeX(text: string): string {
  * preserving $...$ and $$...$$ math blocks verbatim.
  */
 export function markdownLatexToLaTeX(input: string): string {
-  const lines = input.replace(/\r\n/g, '\n').split('\n');
+  const lines = input
+    .replace(/\r\n/g, '\n')
+    .replace(/\s*---pagebreak---\s*/gi, '\n\n---pagebreak---\n\n')
+    .split('\n');
   const out: string[] = [];
   let i = 0;
 
@@ -646,6 +659,12 @@ export function markdownLatexToLaTeX(input: string): string {
     const trimmed = (lines[i] ?? '').trim();
     if (!trimmed) {
       out.push('');
+      i += 1;
+      continue;
+    }
+
+    if (/^---pagebreak---$/i.test(trimmed)) {
+      out.push('\\newpage');
       i += 1;
       continue;
     }

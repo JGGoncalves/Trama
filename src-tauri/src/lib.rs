@@ -317,8 +317,7 @@ struct LatexCompileResult {
     message: String,
 }
 
-fn find_latex_engine() -> Option<(String, std::path::PathBuf)> {
-    let candidates = ["tectonic", "xelatex", "pdflatex", "lualatex"];
+fn find_binary(candidates: &[&str]) -> Option<(String, std::path::PathBuf)> {
     let search_dirs = [
         "/Library/TeX/texbin",
         "/opt/homebrew/bin",
@@ -326,23 +325,227 @@ fn find_latex_engine() -> Option<(String, std::path::PathBuf)> {
         "/usr/bin",
     ];
 
-    for engine in candidates {
-        if let Ok(output) = Command::new("which").arg(engine).output() {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+
+    for bin in candidates {
+        // 1. Check bundled Tauri sidecars next to the executable (production bundle)
+        if let Some(ref dir) = exe_dir {
+            for suffix in ["", ".exe"] {
+                let candidate = dir.join(format!("{bin}{suffix}"));
+                if candidate.exists() {
+                    return Some(((*bin).to_string(), candidate));
+                }
+            }
+            // 2. Check src-tauri/binaries/ during `tauri dev`
+            if let Some(binaries_dir) = dir
+                .parent()
+                .and_then(|p| p.parent())
+                .map(|p| p.join("binaries"))
+            {
+                if let Ok(entries) = fs::read_dir(&binaries_dir) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if name == *bin || name.starts_with(&format!("{bin}-")) {
+                            return Some(((*bin).to_string(), entry.path()));
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Ok(output) = Command::new("which").arg(bin).output() {
             if output.status.success() {
                 let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
                 if !path.is_empty() {
-                    return Some((engine.to_string(), std::path::PathBuf::from(path)));
+                    return Some(((*bin).to_string(), std::path::PathBuf::from(path)));
                 }
             }
         }
         for dir in search_dirs {
-            let full = std::path::Path::new(dir).join(engine);
+            let full = std::path::Path::new(dir).join(bin);
             if full.exists() {
-                return Some((engine.to_string(), full));
+                return Some(((*bin).to_string(), full));
             }
         }
     }
     None
+}
+
+fn find_latex_engine() -> Option<(String, std::path::PathBuf)> {
+    find_binary(&["tectonic", "xelatex", "pdflatex", "lualatex"])
+}
+
+#[derive(serde::Serialize)]
+struct PublishingEnginesStatus {
+    pandoc: Option<String>,
+    typst: Option<String>,
+    latex: Option<String>,
+}
+
+#[tauri::command]
+fn get_publishing_engines() -> PublishingEnginesStatus {
+    PublishingEnginesStatus {
+        pandoc: find_binary(&["pandoc"]).map(|(n, _)| n),
+        typst: find_binary(&["typst"]).map(|(n, _)| n),
+        latex: find_latex_engine().map(|(n, _)| n),
+    }
+}
+
+#[derive(serde::Serialize)]
+struct PandocExportResult {
+    ok: bool,
+    saved_path: Option<String>,
+    message: String,
+}
+
+#[tauri::command]
+fn export_via_pandoc(
+    app: tauri::AppHandle,
+    md_content: String,
+    bib_content: String,
+    format: String,
+    default_name: String,
+    papersize: Option<String>,
+    fontsize: Option<String>,
+) -> Result<PandocExportResult, String> {
+    let Some((_, pandoc_bin)) = find_binary(&["pandoc"]) else {
+        return Ok(PandocExportResult {
+            ok: false,
+            saved_path: None,
+            message: "Pandoc not found on PATH (/opt/homebrew/bin, /usr/local/bin). Install Pandoc (`brew install pandoc`) to enable Pandoc publishing.".to_string(),
+        });
+    };
+
+    let ws = workspace_dir(&app)?;
+    let editor_dir = ws.join("editor");
+    fs::create_dir_all(&editor_dir).map_err(|e| format!("Failed to create editor dir: {e}"))?;
+
+    let md_path = editor_dir.join("trama-pandoc-input.md");
+    let bib_path = editor_dir.join("trama-references.bib");
+    let out_ext = match format.as_str() {
+        "pdf" => "pdf",
+        "docx" => "docx",
+        "typst" => "typ",
+        "latex" => "tex",
+        "html" => "html",
+        _ => "docx",
+    };
+    let out_path = editor_dir.join(format!("trama-pandoc-output.{out_ext}"));
+
+    fs::write(&md_path, md_content).map_err(|e| format!("Failed to write markdown: {e}"))?;
+    fs::write(&bib_path, bib_content).map_err(|e| format!("Failed to write bib: {e}"))?;
+
+    let mut cmd = Command::new(&pandoc_bin);
+    cmd.current_dir(&editor_dir)
+        .arg(&md_path)
+        .arg("--citeproc")
+        .arg("--bibliography")
+        .arg(&bib_path)
+        .arg("-o")
+        .arg(&out_path);
+
+    if format == "pdf" {
+        if let Some((_, typst_bin)) = find_binary(&["typst"]) {
+            cmd.arg(format!("--pdf-engine={}", typst_bin.display()));
+        } else if let Some((_, latex_bin)) = find_latex_engine() {
+            cmd.arg(format!("--pdf-engine={}", latex_bin.display()));
+        } else {
+            return Ok(PandocExportResult {
+                ok: false,
+                saved_path: None,
+                message: "Pandoc requires Typst (`brew install typst`) or LaTeX (`brew install tectonic`) to render PDF.".to_string(),
+            });
+        }
+    } else if format == "typst" {
+        cmd.arg("-t").arg("typst");
+    }
+
+    if let Some(ps) = papersize {
+        cmd.arg("-V").arg(format!("papersize={ps}"));
+    }
+    if let Some(fs_pt) = fontsize {
+        cmd.arg("-V").arg(format!("fontsize={fs_pt}"));
+    }
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Failed to run pandoc: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Ok(PandocExportResult {
+            ok: false,
+            saved_path: None,
+            message: format!("Pandoc failed: {}", stderr.lines().take(5).collect::<Vec<_>>().join(" ")),
+        });
+    }
+
+    let bytes = fs::read(&out_path).map_err(|e| format!("Failed to read pandoc output: {e}"))?;
+    let saved_path = save_file_with_dialog(default_name, bytes)?;
+    Ok(PandocExportResult {
+        ok: saved_path.is_some(),
+        saved_path: saved_path.clone(),
+        message: if let Some(p) = saved_path {
+            format!("Pandoc exported to {p}")
+        } else {
+            "Save cancelled.".to_string()
+        },
+    })
+}
+
+#[tauri::command]
+fn compile_typst_to_pdf(
+    app: tauri::AppHandle,
+    typ_content: String,
+    default_name: String,
+) -> Result<PandocExportResult, String> {
+    let Some((_, typst_bin)) = find_binary(&["typst"]) else {
+        return Ok(PandocExportResult {
+            ok: false,
+            saved_path: None,
+            message: "Typst binary not found.".to_string(),
+        });
+    };
+
+    let ws = workspace_dir(&app)?;
+    let editor_dir = ws.join("editor");
+    fs::create_dir_all(&editor_dir).map_err(|e| format!("Failed to create editor dir: {e}"))?;
+
+    let typ_path = editor_dir.join("trama-manuscript.typ");
+    let pdf_path = editor_dir.join("trama-typst-output.pdf");
+    fs::write(&typ_path, typ_content).map_err(|e| format!("Failed to write .typ: {e}"))?;
+
+    let output = Command::new(&typst_bin)
+        .current_dir(&editor_dir)
+        .args(["compile", "trama-manuscript.typ", "trama-typst-output.pdf"])
+        .output()
+        .map_err(|e| format!("Failed to run typst: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Ok(PandocExportResult {
+            ok: false,
+            saved_path: None,
+            message: format!(
+                "Typst compile failed: {}",
+                stderr.lines().take(5).collect::<Vec<_>>().join(" ")
+            ),
+        });
+    }
+
+    let bytes = fs::read(&pdf_path).map_err(|e| format!("Failed to read typst PDF: {e}"))?;
+    let saved_path = save_file_with_dialog(default_name, bytes)?;
+    Ok(PandocExportResult {
+        ok: saved_path.is_some(),
+        saved_path: saved_path.clone(),
+        message: if let Some(p) = saved_path {
+            format!("Typst PDF saved to {p}")
+        } else {
+            "Save cancelled.".to_string()
+        },
+    })
 }
 
 #[tauri::command]
@@ -525,6 +728,65 @@ fn set_active_project_folder(app: tauri::AppHandle, project_name: String) -> Res
     Ok(ws.to_string_lossy().to_string())
 }
 
+#[tauri::command]
+fn save_file_with_dialog(default_name: String, bytes: Vec<u8>) -> Result<Option<String>, String> {
+    let safe_name = default_name
+        .replace(['"', '\'', '\\', '/', '\n', '\r'], "_");
+
+    #[cfg(target_os = "macos")]
+    let output = Command::new("osascript")
+        .args([
+            "-e",
+            &format!(
+                "POSIX path of (choose file name with prompt \"Save Exported File\" default name \"{safe_name}\")"
+            ),
+        ])
+        .output()
+        .map_err(|e| format!("Failed to open save dialog: {e}"))?;
+
+    #[cfg(target_os = "windows")]
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            &format!(
+                "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.SaveFileDialog; $f.FileName = '{safe_name}'; if ($f.ShowDialog() -eq 'OK') {{ $f.FileName }}"
+            ),
+        ])
+        .output()
+        .map_err(|e| format!("Failed to open save dialog: {e}"))?;
+
+    #[cfg(target_os = "linux")]
+    let output = Command::new("zenity")
+        .args([
+            "--file-selection",
+            "--save",
+            "--confirm-overwrite",
+            &format!("--filename={safe_name}"),
+        ])
+        .output()
+        .map_err(|e| format!("Failed to open save dialog: {e}"))?;
+
+    if !output.status.success() {
+        return Ok(None);
+    }
+
+    let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if selected.is_empty() {
+        return Ok(None);
+    }
+
+    fs::write(&selected, &bytes).map_err(|e| format!("Failed to write file: {e}"))?;
+    Ok(Some(selected))
+}
+
+#[tauri::command]
+fn print_current_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    window
+        .print()
+        .map_err(|e| format!("Failed to open print dialog: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -543,7 +805,12 @@ pub fn run() {
             get_workspace_path,
             open_workspace_folder,
             pick_workspace_folder,
-            set_active_project_folder
+            set_active_project_folder,
+            save_file_with_dialog,
+            print_current_window,
+            get_publishing_engines,
+            export_via_pandoc,
+            compile_typst_to_pdf
         ])
         .run(tauri::generate_context!())
         .expect("error while running Trama desktop application");

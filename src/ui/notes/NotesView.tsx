@@ -26,6 +26,7 @@ interface NotesViewProps {
       referenceId?: string;
       type?: NoteCardType;
       content?: string;
+      observation?: string;
       location?: string;
       concepts?: string[];
     }
@@ -33,6 +34,7 @@ interface NotesViewProps {
   onRemoveNoteCard: (id: string) => Promise<void>;
   onImportObsidian: (files: ObsidianMarkdownFile[]) => Promise<ObsidianImportResult>;
   onOpenPdfPage?: (refId: string, page: number) => void;
+  onOpenSectionInEditor?: (sectionId: string) => void;
 }
 
 const CARD_TYPE_LABELS: Record<NoteCardType, string> = {
@@ -53,7 +55,8 @@ export function NotesView({
   onUpdateNoteCard,
   onRemoveNoteCard,
   onImportObsidian,
-  onOpenPdfPage
+  onOpenPdfPage,
+  onOpenSectionInEditor
 }: NotesViewProps) {
   const [refFilter, setRefFilter] = useState(initialRefFilter);
   const [typeFilter, setTypeFilter] = useState<NoteCardType | 'all'>('all');
@@ -80,13 +83,18 @@ export function NotesView({
   const [editLocation, setEditLocation] = useState('');
   const [editConceptsRaw, setEditConceptsRaw] = useState('');
   const [editContent, setEditContent] = useState('');
+  const [editObservation, setEditObservation] = useState('');
 
   const [paraphraseSource, setParaphraseSource] = useState<NoteCard | null>(null);
   const [copiedCardId, setCopiedCardId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'cards' | 'matrix'>('cards');
+  const [matrixCopied, setMatrixCopied] = useState(false);
 
   const [referenceId, setReferenceId] = useState(references[0]?.id ?? '');
   const [type, setType] = useState<NoteCardType>('citacao_direta');
   const [content, setContent] = useState('');
+  const [observation, setObservation] = useState('');
+  const [showObservation, setShowObservation] = useState(false);
   const [location, setLocation] = useState('');
   const [conceptsRaw, setConceptsRaw] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
@@ -94,11 +102,13 @@ export function NotesView({
   const refById = useMemo(() => new Map(references.map((r) => [r.id, r])), [references]);
 
   const sectionsByCardId = useMemo(() => {
-    const map = new Map<string, string[]>();
+    const map = new Map<string, Array<{ id: string; title: string }>>();
     for (const sec of sections) {
       for (const link of sec.links) {
         if (!link.noteCardId) continue;
-        map.set(link.noteCardId, [...(map.get(link.noteCardId) ?? []), sec.title]);
+        const arr = map.get(link.noteCardId) ?? [];
+        if (!arr.some((s) => s.id === sec.id)) arr.push({ id: sec.id, title: sec.title });
+        map.set(link.noteCardId, arr);
       }
     }
     return map;
@@ -153,6 +163,7 @@ export function NotesView({
     setEditLocation(card.location ?? '');
     setEditConceptsRaw(card.concepts.join(', '));
     setEditContent(card.content);
+    setEditObservation(card.observation ?? '');
   }
 
   async function handleSaveEdit(e: FormEvent) {
@@ -163,7 +174,8 @@ export function NotesView({
       type: editType,
       location: editLocation,
       concepts: editConceptsRaw.split(',').map((c) => c.trim()).filter(Boolean),
-      content: editContent
+      content: editContent,
+      observation: editObservation.trim() || undefined
     });
     setEditingCard(false);
     setSelectedCard(null);
@@ -187,11 +199,17 @@ export function NotesView({
       referenceId: targetRefId,
       type,
       content,
+      sourceQuote: paraphraseSource
+        ? (paraphraseSource.sourceQuote ?? paraphraseSource.content)
+        : undefined,
+      observation,
       location,
       concepts: conceptsRaw.split(',').map((c) => c.trim()).filter(Boolean)
     });
 
     setContent('');
+    setObservation('');
+    setShowObservation(false);
     setLocation('');
     setConceptsRaw('');
     setParaphraseSource(null);
@@ -209,6 +227,12 @@ export function NotesView({
           </span>
         </div>
         <div className="row">
+          <button
+            className={`btn ${viewMode === 'matrix' ? 'btn-primary' : ''}`}
+            onClick={() => setViewMode((m) => (m === 'cards' ? 'matrix' : 'cards'))}
+          >
+            {viewMode === 'matrix' ? 'Card View' : 'Synthesis Matrix'}
+          </button>
           <button className="btn" onClick={() => setShowObsidianModal(true)}>
             <FileUp size={15} />
             Import Markdown
@@ -297,6 +321,28 @@ export function NotesView({
             </div>
           </div>
 
+          <div>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => setShowObservation((prev) => !prev)}
+            >
+              {showObservation ? 'Hide observation' : '+ Add observation'}
+            </button>
+            {showObservation && (
+              <div className="field" style={{ marginTop: 6 }}>
+                <label>Observation (how to use this note in the paper)</label>
+                <textarea
+                  className="textarea"
+                  rows={2}
+                  value={observation}
+                  onChange={(e) => setObservation(e.target.value)}
+                  placeholder="e.g., Contrast this finding with Chesbrough (2026) in Discussion..."
+                />
+              </div>
+            )}
+          </div>
+
           {liveIssues
             .filter((i) => i.severity === 'warning')
             .map((w, idx) => (
@@ -370,7 +416,86 @@ export function NotesView({
         </select>
       </div>
 
-      <div className="grid-2">
+      {viewMode === 'matrix' ? (
+        <div className="card stack" style={{ overflowX: 'auto' }}>
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <div>
+              <strong style={{ fontSize: 14 }}>Literature Synthesis Matrix</strong>
+              <div className="topbar-meta">
+                Cross-reference of sources, note types, concepts, and observations
+              </div>
+            </div>
+            <button
+              className="btn btn-sm"
+              onClick={async () => {
+                const header = '| Reference | Type | Concepts | Content | Observation |';
+                const sep = '| --- | --- | --- | --- | --- |';
+                const rows = filteredCards.map((c) => {
+                  const r = refById.get(c.referenceId);
+                  const refLabel = r ? `@${r.citeKey}` : 'Standalone';
+                  const concepts = c.concepts.join(', ') || '—';
+                  const content = c.content.replace(/\|/g, '\\|').replace(/\n+/g, ' ');
+                  const obs = (c.observation ?? '—').replace(/\|/g, '\\|').replace(/\n+/g, ' ');
+                  return `| ${refLabel} | ${CARD_TYPE_LABELS[c.type]} | ${concepts} | ${content} | ${obs} |`;
+                });
+                const md = [header, sep, ...rows].join('\n');
+                if (navigator.clipboard) {
+                  await navigator.clipboard.writeText(md);
+                  setMatrixCopied(true);
+                  setTimeout(() => setMatrixCopied(false), 1800);
+                }
+              }}
+            >
+              {matrixCopied ? 'Copied Markdown!' : 'Copy Markdown Table'}
+            </button>
+          </div>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+            <thead>
+              <tr style={{ borderBottom: '1px solid var(--border)', textAlign: 'left' }}>
+                <th style={{ padding: '8px 10px' }}>Reference</th>
+                <th style={{ padding: '8px 10px' }}>Type</th>
+                <th style={{ padding: '8px 10px' }}>Concepts</th>
+                <th style={{ padding: '8px 10px' }}>Note</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredCards.map((card) => {
+                const ref = refById.get(card.referenceId);
+                return (
+                  <tr
+                    key={card.id}
+                    style={{ borderBottom: '1px solid var(--border-subtle)', cursor: 'pointer' }}
+                    onClick={() => openCardModal(card, false)}
+                  >
+                    <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }} className="mono">
+                      {ref ? `@${ref.citeKey}` : 'Standalone'}
+                    </td>
+                    <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>
+                      <span className="badge">{CARD_TYPE_LABELS[card.type]}</span>
+                    </td>
+                    <td style={{ padding: '8px 10px' }}>
+                      {card.concepts.length > 0 ? card.concepts.map((c) => `#${c}`).join(' ') : '—'}
+                    </td>
+                    <td style={{ padding: '8px 10px' }}>
+                      <div>
+                        {card.content.length > 140
+                          ? `${card.content.slice(0, 140)}…`
+                          : card.content}
+                      </div>
+                      {card.observation && (
+                        <div className="topbar-meta" style={{ marginTop: 3 }}>
+                          <strong>Obs:</strong> {card.observation}
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="grid-2">
         {filteredCards.map((card) => {
           const ref = refById.get(card.referenceId);
           const usedIn = sectionsByCardId.get(card.id) ?? [];
@@ -378,7 +503,7 @@ export function NotesView({
           return (
             <div
               key={card.id}
-              className="card clickable-card stack"
+              className="obsidian-list-card clickable-card stack"
               style={{ gap: 8 }}
               onClick={() => openCardModal(card, false)}
             >
@@ -396,8 +521,20 @@ export function NotesView({
                     {CARD_TYPE_LABELS[card.type]}
                   </span>
                   {card.location && <span className="badge mono">{card.location}</span>}
-                  {usedIn.length > 0 && (
-                    <span className="badge badge-success">Cited in {usedIn[0]}</span>
+                  {usedIn.length > 0 && usedIn[0] && (
+                    <button
+                      type="button"
+                      className="badge badge-success"
+                      style={{ cursor: 'pointer', border: 'none' }}
+                      title={`Open "${usedIn[0].title}" in Editor`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenSectionInEditor?.(usedIn[0]!.id);
+                      }}
+                    >
+                      Cited in {usedIn[0].title}
+                      {usedIn.length > 1 ? ` (+${usedIn.length - 1})` : ''}
+                    </button>
                   )}
                 </div>
 
@@ -419,6 +556,19 @@ export function NotesView({
               </div>
 
               <p style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{card.content}</p>
+              {card.observation && (
+                <div
+                  className="topbar-meta"
+                  style={{
+                    padding: '6px 10px',
+                    borderLeft: '2px solid var(--accent)',
+                    background: 'var(--bg-subtle)',
+                    borderRadius: '0 var(--radius-sm) var(--radius-sm) 0'
+                  }}
+                >
+                  <strong>Obs:</strong> {card.observation}
+                </div>
+              )}
 
               <div className="row" style={{ justifyContent: 'space-between' }}>
                 <span className="topbar-meta mono">@{ref?.citeKey ?? 'unknown'}</span>
@@ -435,7 +585,8 @@ export function NotesView({
             </div>
           );
         })}
-      </div>
+        </div>
+      )}
 
       {filteredCards.length === 0 && (
         <div className="card" style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
@@ -529,6 +680,16 @@ export function NotesView({
                     style={{ minHeight: 140 }}
                     value={editContent}
                     onChange={(e) => setEditContent(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label>Observation (optional)</label>
+                  <textarea
+                    className="textarea"
+                    rows={2}
+                    value={editObservation}
+                    onChange={(e) => setEditObservation(e.target.value)}
+                    placeholder="How to use this note in the paper..."
                   />
                 </div>
                 <div className="row" style={{ justifyContent: 'flex-end' }}>

@@ -19,7 +19,8 @@ import {
   type NoteCard,
   type ReadingStatus,
   type Reference,
-  type ReferenceType
+  type ReferenceType,
+  type Section
 } from '../../domain/entities/types';
 import { fetchReferenceByDoi } from '../../domain/import/doiLookup';
 import {
@@ -34,6 +35,7 @@ import { hasBlockingErrors, validateReference } from '../../domain/validators/va
 interface LibraryViewProps {
   references: Reference[];
   noteCards?: NoteCard[];
+  sections?: Section[];
   noteCountByRef: Map<string, number>;
   storedPdfRefIds: Set<string>;
   onAddReference: (input: CreateReferenceInput) => Promise<void>;
@@ -47,6 +49,7 @@ interface LibraryViewProps {
   onRemoveReference: (id: string) => Promise<void>;
   onOpenNotesForRef: (refId: string) => void;
   onOpenReaderForRef: (refId: string) => void;
+  onOpenSectionInEditor?: (sectionId: string) => void;
   onPdfAttached: (refId: string) => void;
 }
 
@@ -61,6 +64,7 @@ const TYPE_LABELS: Record<ReferenceType, string> = {
 export function LibraryView({
   references,
   noteCards = [],
+  sections = [],
   noteCountByRef,
   storedPdfRefIds,
   onAddReference,
@@ -72,11 +76,22 @@ export function LibraryView({
   onRemoveReference,
   onOpenNotesForRef,
   onOpenReaderForRef,
+  onOpenSectionInEditor,
   onPdfAttached
 }: LibraryViewProps) {
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<ReferenceType | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<ReadingStatus | 'all'>('all');
+  const [screeningFilter, setScreeningFilter] = useState<'all' | 'to_screen' | 'included' | 'excluded'>('all');
+  const [hoveredScreeningRefId, setHoveredScreeningRefId] = useState<string | null>(null);
+  const [screeningMap, setScreeningMap] = useState<Record<string, 'to_screen' | 'included' | 'excluded'>>(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem('trama:screening:v1') : null;
+      return raw ? (JSON.parse(raw) as Record<string, 'to_screen' | 'included' | 'excluded'>) : {};
+    } catch {
+      return {};
+    }
+  });
   const [tagFilter, setTagFilter] = useState('');
   const [recentlyDeleted, setRecentlyDeleted] = useState<{
     ref: Reference;
@@ -188,15 +203,41 @@ export function LibraryView({
     return Array.from(set).sort();
   }, [references]);
 
+  const citedSectionsByRefId = useMemo(() => {
+    const map = new Map<string, Array<{ id: string; title: string }>>();
+    for (const ref of references) {
+      const secList: Array<{ id: string; title: string }> = [];
+      for (const sec of sections) {
+        const linked = sec.links.some((l) => l.referenceId === ref.id);
+        const inline = sec.content.includes(`@${ref.citeKey}`);
+        if (linked || inline) {
+          secList.push({ id: sec.id, title: sec.title });
+        }
+      }
+      if (secList.length > 0) {
+        map.set(ref.id, secList);
+      }
+    }
+    return map;
+  }, [references, sections]);
+
   const filtered = useMemo(() => {
     const base = filterReferences(references, {
       query,
       type: typeFilter,
       tag: tagFilter || undefined
     });
-    if (statusFilter === 'all') return base;
-    return base.filter((r) => (r.readingStatus ?? 'to_read') === statusFilter);
-  }, [references, query, typeFilter, tagFilter, statusFilter]);
+    const withStatus =
+      statusFilter === 'all'
+        ? base
+        : base.filter((r) => (r.readingStatus ?? 'to_read') === statusFilter);
+    if (screeningFilter === 'all') return withStatus;
+    return withStatus.filter((r) => {
+      const autoIncluded = (citedSectionsByRefId.get(r.id)?.length ?? 0) > 0;
+      const effective = screeningMap[r.id] ?? (autoIncluded ? 'included' : 'to_screen');
+      return effective === screeningFilter;
+    });
+  }, [references, query, typeFilter, tagFilter, statusFilter, screeningFilter, screeningMap, citedSectionsByRefId]);
 
   const duplicatePair = useMemo(() => {
     for (let i = 1; i < references.length; i++) {
@@ -629,6 +670,19 @@ export function LibraryView({
         </select>
         <select
           className="select"
+          style={{ width: 145 }}
+          value={screeningFilter}
+          onChange={(e) =>
+            setScreeningFilter(e.target.value as 'all' | 'to_screen' | 'included' | 'excluded')
+          }
+        >
+          <option value="all">All screening</option>
+          <option value="to_screen">To Screen</option>
+          <option value="included">Included</option>
+          <option value="excluded">Excluded</option>
+        </select>
+        <select
+          className="select"
           style={{ width: 175 }}
           value={tagFilter}
           onChange={(e) => setTagFilter(e.target.value)}
@@ -716,7 +770,7 @@ export function LibraryView({
           return (
             <div
               key={ref.id}
-              className="card clickable-card stack"
+              className="obsidian-list-card clickable-card stack"
               style={{ gap: 6 }}
               onClick={() => setSelectedRef(ref)}
             >
@@ -727,6 +781,91 @@ export function LibraryView({
                     <span className="badge mono">@{ref.citeKey}</span>
                     <span className="badge">{ref.year}</span>
                     {hasPdf && <span className="badge badge-success">PDF</span>}
+                    {(() => {
+                      const citedIn = citedSectionsByRefId.get(ref.id) ?? [];
+                      const isLockedIncluded = citedIn.length > 0;
+                      const scr = isLockedIncluded ? 'included' : (screeningMap[ref.id] ?? 'to_screen');
+                      const nextScr: 'to_screen' | 'included' | 'excluded' =
+                        scr === 'to_screen' ? 'included' : scr === 'included' ? 'excluded' : 'to_screen';
+                      const label =
+                        scr === 'included' ? 'Included' : scr === 'excluded' ? 'Excluded' : 'To Screen';
+                      const cls =
+                        scr === 'included'
+                          ? 'badge-success'
+                          : scr === 'excluded'
+                            ? 'badge-danger'
+                            : '';
+                      return (
+                        <div
+                          style={{ position: 'relative', display: 'inline-block' }}
+                          onMouseEnter={() => {
+                            if (isLockedIncluded) setHoveredScreeningRefId(ref.id);
+                          }}
+                          onMouseLeave={() => {
+                            if (hoveredScreeningRefId === ref.id) setHoveredScreeningRefId(null);
+                          }}
+                        >
+                          <button
+                            type="button"
+                            className={`badge ${cls}`}
+                            style={{ cursor: isLockedIncluded ? 'default' : 'pointer', border: 'none' }}
+                            title={
+                              isLockedIncluded
+                                ? 'Locked as Included while cited in the paper'
+                                : 'Click to cycle systematic review screening status'
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (isLockedIncluded) return;
+                              setScreeningMap((prev) => {
+                                const next = { ...prev, [ref.id]: nextScr };
+                                if (typeof window !== 'undefined' && window.localStorage) {
+                                  window.localStorage.setItem('trama:screening:v1', JSON.stringify(next));
+                                }
+                                return next;
+                              });
+                            }}
+                          >
+                            {label}
+                          </button>
+                          {isLockedIncluded && hoveredScreeningRefId === ref.id && (
+                            <div
+                              className="card stack"
+                              style={{
+                                position: 'absolute',
+                                top: '100%',
+                                left: 0,
+                                zIndex: 30,
+                                minWidth: 190,
+                                padding: 8,
+                                gap: 4,
+                                marginTop: 4,
+                                boxShadow: '0 6px 20px rgba(0,0,0,0.22)'
+                              }}
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <div className="topbar-meta" style={{ fontSize: 11 }}>
+                                Cited in (click to open):
+                              </div>
+                              {citedIn.map((sec) => (
+                                <button
+                                  key={sec.id}
+                                  type="button"
+                                  className="btn btn-sm btn-ghost"
+                                  style={{ justifyContent: 'flex-start', padding: '4px 6px' }}
+                                  onClick={() => {
+                                    setHoveredScreeningRefId(null);
+                                    onOpenSectionInEditor?.(sec.id);
+                                  }}
+                                >
+                                  {sec.title}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                   <h3 style={{ margin: 0, fontSize: 15.5 }}>{ref.title}</h3>
                   <div className="topbar-meta">
@@ -734,7 +873,7 @@ export function LibraryView({
                     {ref.venue ? ` • ${ref.venue}` : ''}
                   </div>
                 </div>
-                <div className="row" style={{ gap: 6 }} onClick={(e) => e.stopPropagation()}>
+                <div className="row card-hover-actions" style={{ gap: 6 }} onClick={(e) => e.stopPropagation()}>
                   {!hasPdf && ref.pdfUrl && (
                     <button
                       className="btn btn-sm"

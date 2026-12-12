@@ -323,6 +323,30 @@ textarea {
   padding: 15px;
 }
 
+.obsidian-list-card {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.obsidian-list-card:hover,
+.obsidian-list-card:focus-within {
+  border-color: var(--border);
+}
+
+.card-hover-actions {
+  opacity: 0.38;
+  transition: opacity 140ms ease;
+}
+
+.obsidian-list-card:hover .card-hover-actions,
+.obsidian-list-card:focus-within .card-hover-actions {
+  opacity: 1;
+}
+
 .grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -450,8 +474,8 @@ textarea {
 
 .editor-layout {
   display: grid;
-  grid-template-columns: 215px minmax(0, 1fr) 225px;
-  gap: 14px;
+  grid-template-columns: 240px minmax(0, 1fr) 240px;
+  gap: 18px;
   align-items: start;
 }
 
@@ -480,25 +504,42 @@ textarea {
 }
 
 @media print {
-  body {
+  html,
+  body,
+  #root {
     background: #ffffff !important;
     color: #111111 !important;
     font-family: 'Times New Roman', Georgia, serif;
+    height: auto !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .app-shell,
+  .main-area,
+  .content-scroll {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
   }
 
   .sidebar,
   .topbar,
   .modal-panel,
+  .editor-layout,
   button,
-  select {
+  select,
+  input,
+  textarea {
     display: none !important;
   }
 
-  .main-area,
-  .content-scroll {
-    padding: 0 !important;
-    margin: 0 !important;
-    overflow: visible !important;
+  body:has(.print-only-manuscript) .main-area {
+    display: none !important;
   }
 
   .modal-backdrop {
@@ -520,7 +561,39 @@ textarea {
   .print-only-manuscript {
     display: block !important;
     color: #111111 !important;
-    font-size: 12pt;
-    line-height: 1.65;
+    width: 100% !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+    overflow-wrap: break-word !important;
   }
+
+  @page {
+    margin: 0;
+  }
+
+  .page-break-marker {
+    page-break-after: always;
+    break-after: page;
+    height: 0;
+    margin: 0;
+    border: none;
+    visibility: hidden;
+  }
+}
+
+.page-break-marker {
+  border-top: 2px dashed var(--border-strong);
+  margin: 16px 0;
+  position: relative;
+}
+
+.page-break-marker::after {
+  content: 'Page Break';
+  position: absolute;
+  top: -9px;
+  right: 8px;
+  font-size: 10px;
+  padding: 0 6px;
+  background: var(--bg-surface);
+  color: var(--text-muted);
 }

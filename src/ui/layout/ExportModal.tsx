@@ -1,10 +1,14 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
-import { Download, FileText, FolderOpen, Printer, RotateCcw, Upload, X } from 'lucide-react';
+import { Download, FileText, FolderOpen, RotateCcw, Upload, X } from 'lucide-react';
 import {
-  compileDesktopLatexToPdf,
+  compileDesktopTypstToPdf,
+  getDesktopPublishingEngines,
   getDesktopWorkspacePath,
   isTauriDesktop,
-  openDesktopWorkspaceFolder
+  openDesktopWorkspaceFolder,
+  printDesktopOrWebWindow,
+  saveDesktopFileWithDialog,
+  type PublishingEnginesStatus
 } from '../../data/adapters/desktopBridge';
 import {
   CSL_STYLE_CATALOG,
@@ -35,6 +39,7 @@ import {
   exportProjectToJson,
   exportProjectToLaTeX,
   exportProjectToMarkdown,
+  exportProjectToTypst,
   exportReferencesToBibTeX
 } from '../../domain/export/exporters';
 import { buildZipBlob, type ZipEntryInput } from '../../domain/export/zipExporter';
@@ -49,7 +54,26 @@ interface ExportModalProps {
   onResetToSeed: () => Promise<void>;
 }
 
-function triggerDownload(filename: string, content: string | Blob, mimeType: string) {
+async function triggerDownload(
+  filename: string,
+  content: string | Blob,
+  mimeType: string,
+  onStatus?: (msg: string) => void,
+  onError?: (msg: string) => void
+) {
+  if (isTauriDesktop()) {
+    try {
+      const savedPath = await saveDesktopFileWithDialog(filename, content);
+      if (savedPath) {
+        onStatus?.(`Saved to ${savedPath}`);
+      } else {
+        onStatus?.('Save cancelled.');
+      }
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'Failed to save file.');
+    }
+    return;
+  }
   const blob = content instanceof Blob ? content : new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -57,6 +81,7 @@ function triggerDownload(filename: string, content: string | Blob, mimeType: str
   a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+  onStatus?.(`Exported ${filename}`);
 }
 
 export function ExportModal({
@@ -68,18 +93,22 @@ export function ExportModal({
 }: ExportModalProps) {
   const [citationStyle, setCitationStyle] = useState<CitationStyle>(defaultCitationStyle);
   const [showPreview, setShowPreview] = useState(false);
+  const [showMoreFormats, setShowMoreFormats] = useState(false);
   const [previewTab, setPreviewTab] = useState<'md' | 'bib' | 'json'>('md');
   const [docxBusy, setDocxBusy] = useState(false);
-  const [latexBusy, setLatexBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
+  const [engines, setEngines] = useState<PublishingEnginesStatus | null>(null);
   const isDesktop = isTauriDesktop();
 
   useEffect(() => {
     if (isDesktop) {
       getDesktopWorkspacePath()
         .then((p) => setWorkspacePath(p))
+        .catch(() => {});
+      getDesktopPublishingEngines()
+        .then((e) => setEngines(e))
         .catch(() => {});
     }
   }, [isDesktop]);
@@ -95,6 +124,7 @@ export function ExportModal({
   const mdContent = exportProjectToMarkdown(project, citationStyle);
   const cardsMdContent = exportNoteCardsToMarkdown(project);
   const texContent = exportProjectToLaTeX(project, citationStyle);
+  const typContent = exportProjectToTypst(project, citationStyle);
   const bibContent = exportReferencesToBibTeX(project.references);
   const risContent = exportReferencesToRis(project.references);
   const cslJsonContent = exportReferencesToCslJson(project.references);
@@ -143,10 +173,12 @@ export function ExportModal({
     setDocxBusy(true);
     try {
       const blob = await exportProjectToDocxBlob(project, citationStyle);
-      triggerDownload(
+      await triggerDownload(
         `trama-manuscript-${citationStyle}.docx`,
         blob,
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        setStatus,
+        setError
       );
       setStatus(`Word (.docx) exported in ${citationStyle.toUpperCase()} format.`);
     } catch (err) {
@@ -180,27 +212,14 @@ export function ExportModal({
     }
 
     const zipBlob = buildZipBlob(entries);
-    triggerDownload(`trama-bundle-${citationStyle}.zip`, zipBlob, 'application/zip');
+    await triggerDownload(
+      `trama-bundle-${citationStyle}.zip`,
+      zipBlob,
+      'application/zip',
+      setStatus,
+      setError
+    );
     setStatus(`Portable bundle (.zip) exported with ${entries.length} file(s).`);
-  }
-  async function handleCompileLatexPdf() {
-    setLatexBusy(true);
-    setError(null);
-    setStatus(null);
-    try {
-      const res = await compileDesktopLatexToPdf(texContent, bibContent);
-      if (!res) {
-        setError('LaTeX compilation requires the Desktop app.');
-      } else if (res.ok) {
-        setStatus(res.message);
-      } else {
-        setError(res.message);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to compile LaTeX.');
-    } finally {
-      setLatexBusy(false);
-    }
   }
 
   return (
@@ -233,6 +252,72 @@ export function ExportModal({
           </div>
         )}
 
+        {(() => {
+          const refKeys = new Set(project.references.map((r) => r.citeKey));
+          const uncitedSections = project.sections.filter(
+            (s) => s.links.length === 0 && !/\[@/.test(s.content)
+          );
+          const unresolvedKeys = new Set<string>();
+          for (const sec of project.sections) {
+            const matches = sec.content.matchAll(/\[@([a-zA-Z0-9_-]+)/g);
+            for (const m of matches) {
+              if (m[1] && !refKeys.has(m[1])) unresolvedKeys.add(m[1]);
+            }
+          }
+          const totalWords = project.sections.reduce(
+            (acc, s) => acc + s.content.trim().split(/\s+/).filter(Boolean).length,
+            0
+          );
+          let syntaxWarnings = 0;
+          for (const sec of project.sections) {
+            const stripped = sec.content.replace(/```[\s\S]*?```/g, '');
+            const blockMathCount = (stripped.match(/\$\$/g) ?? []).length;
+            if (blockMathCount % 2 !== 0) syntaxWarnings += 1;
+            const withoutBlockMath = stripped.replace(/\$\$/g, '');
+            const inlineMathCount = (withoutBlockMath.match(/(?<!\\)\$/g) ?? []).length;
+            if (inlineMathCount % 2 !== 0) syntaxWarnings += 1;
+            const openBraces = (stripped.match(/\{/g) ?? []).length;
+            const closeBraces = (stripped.match(/\}/g) ?? []).length;
+            if (openBraces !== closeBraces) syntaxWarnings += 1;
+          }
+          return (
+            <div
+              className="card stack"
+              style={{ background: 'var(--bg-page)', padding: '10px 12px', gap: 6 }}
+            >
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <strong style={{ fontSize: 12.5 }}>Submission Readiness</strong>
+                <span className="topbar-meta">
+                  {totalWords} words • {project.references.length} refs
+                </span>
+              </div>
+              <div className="row" style={{ gap: 8, fontSize: 12 }}>
+                <span
+                  className={`badge ${uncitedSections.length === 0 ? 'badge-success' : 'badge-warning'}`}
+                >
+                  {uncitedSections.length === 0
+                    ? 'All sections cited'
+                    : `${uncitedSections.length} section(s) without citations`}
+                </span>
+                <span
+                  className={`badge ${unresolvedKeys.size === 0 ? 'badge-success' : 'badge-danger'}`}
+                >
+                  {unresolvedKeys.size === 0
+                    ? '0 broken @citeKeys'
+                    : `${unresolvedKeys.size} unresolved @citeKey(s)`}
+                </span>
+                <span
+                  className={`badge ${syntaxWarnings === 0 ? 'badge-success' : 'badge-warning'}`}
+                >
+                  {syntaxWarnings === 0
+                    ? 'Math & braces OK'
+                    : `${syntaxWarnings} math/brace warning(s)`}
+                </span>
+              </div>
+            </div>
+          );
+        })()}
+
         <div className="row">
           <select
             className="select"
@@ -246,81 +331,110 @@ export function ExportModal({
               </option>
             ))}
           </select>
-          <button className="btn btn-primary" disabled={docxBusy} onClick={handleExportDocx}>
+          <button
+            className="btn btn-primary"
+            onClick={async () => {
+              setError(null);
+              setStatus(null);
+              if (isDesktop && engines?.typst) {
+                const res = await compileDesktopTypstToPdf(
+                  typContent,
+                  `trama-manuscript-${citationStyle}.pdf`
+                );
+                if (res?.ok) setStatus(res.message);
+                else if (res) setError(res.message);
+              } else {
+                await printDesktopOrWebWindow();
+              }
+            }}
+            title={
+              isDesktop && engines?.typst
+                ? 'Compile PDF via bundled Typst engine with exact Document Setup margins & CSL'
+                : 'Print or Save as PDF'
+            }
+          >
             <FileText size={15} />
+            PDF (Typst)
+          </button>
+          <button className="btn" disabled={docxBusy} onClick={handleExportDocx}>
+            <FileText size={14} />
             {docxBusy ? 'Generating...' : 'Word (.docx)'}
           </button>
           <button
             className="btn"
-            onClick={() => window.print()}
-            title="Print or Save as PDF"
+            onClick={() => void triggerDownload('trama-manuscript.typ', typContent, 'text/plain', setStatus, setError)}
           >
-            <Printer size={14} />
-            PDF
+            <Download size={14} />
+            Typst (.typ)
           </button>
           <button
             className="btn"
-            onClick={() => triggerDownload('trama-manuscript.md', mdContent, 'text/markdown')}
+            onClick={() => void triggerDownload('trama-manuscript.md', mdContent, 'text/markdown', setStatus, setError)}
           >
             <Download size={14} />
-            Markdown
+            Markdown (.md)
           </button>
+        </div>
+
+        <div>
           <button
-            className="btn"
-            onClick={() => triggerDownload('trama-manuscript.tex', texContent, 'text/x-tex')}
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={() => setShowMoreFormats((v) => !v)}
           >
-            <Download size={14} />
-            LaTeX
+            {showMoreFormats
+              ? 'Hide extra formats'
+              : 'More formats (BibTeX, LaTeX, RIS, Notes, Bundle .zip)'}
           </button>
-          <button
-            className="btn"
-            onClick={() => triggerDownload('trama-references.bib', bibContent, 'text/plain')}
-          >
-            <Download size={14} />
-            BibTeX
-          </button>
-          <button
-            className="btn"
-            onClick={() =>
-              triggerDownload('trama-references.csl.json', cslJsonContent, 'application/json')
-            }
-          >
-            <Download size={14} />
-            CSL-JSON
-          </button>
-          {isDesktop && (
-            <button
-              className="btn"
-              disabled={latexBusy}
-              onClick={handleCompileLatexPdf}
-              title="Compile .tex + .bib using local tectonic / xelatex / pdflatex"
-            >
-              <FileText size={14} />
-              {latexBusy ? 'Compiling...' : 'Compile LaTeX → PDF'}
-            </button>
+          {showMoreFormats && (
+            <div className="row" style={{ marginTop: 8, gap: 6 }}>
+              <button
+                className="btn btn-sm"
+                onClick={() => void triggerDownload('trama-references.bib', bibContent, 'text/plain', setStatus, setError)}
+              >
+                <Download size={13} />
+                BibTeX
+              </button>
+              <button
+                className="btn btn-sm"
+                onClick={() => void triggerDownload('trama-manuscript.tex', texContent, 'text/x-tex', setStatus, setError)}
+              >
+                <Download size={13} />
+                LaTeX (.tex)
+              </button>
+              <button
+                className="btn btn-sm"
+                onClick={() => void triggerDownload('trama-references.ris', risContent, 'text/plain', setStatus, setError)}
+              >
+                <Download size={13} />
+                RIS
+              </button>
+              <button
+                className="btn btn-sm"
+                onClick={() =>
+                  void triggerDownload('trama-references.csl.json', cslJsonContent, 'application/json', setStatus, setError)
+                }
+              >
+                <Download size={13} />
+                CSL-JSON
+              </button>
+              <button
+                className="btn btn-sm"
+                onClick={() => void triggerDownload('trama-notes.md', cardsMdContent, 'text/markdown', setStatus, setError)}
+              >
+                <Download size={13} />
+                Notes (.md)
+              </button>
+              <button
+                className="btn btn-sm"
+                onClick={handleExportZipBundle}
+                title="Export manuscript, bibliography, notes, and embedded images in one .zip"
+              >
+                <Download size={13} />
+                Bundle (.zip)
+              </button>
+            </div>
           )}
-          <button
-            className="btn"
-            onClick={() => triggerDownload('trama-references.ris', risContent, 'text/plain')}
-          >
-            <Download size={14} />
-            RIS
-          </button>
-          <button
-            className="btn"
-            onClick={handleExportZipBundle}
-            title="Export manuscript, bibliography, notes, and embedded images in one .zip"
-          >
-            <Download size={14} />
-            Bundle (.zip)
-          </button>
-          <button
-            className="btn"
-            onClick={() => triggerDownload('trama-notes.md', cardsMdContent, 'text/markdown')}
-          >
-            <Download size={14} />
-            Notes (.md)
-          </button>
         </div>
 
         <div>
@@ -380,7 +494,7 @@ export function ExportModal({
           <div className="row">
             <button
               className="btn btn-sm"
-              onClick={() => triggerDownload('trama-backup.json', jsonContent, 'application/json')}
+              onClick={() => void triggerDownload('trama-backup.json', jsonContent, 'application/json', setStatus, setError)}
             >
               <Download size={14} />
               Save JSON Backup
@@ -409,12 +523,69 @@ export function ExportModal({
         </div>
       </div>
 
-      <div className="print-only-manuscript">
-        <h1 style={{ textAlign: 'center', fontFamily: 'var(--font-serif)' }}>{project.title}</h1>
-        {project.description && (
-          <p style={{ textAlign: 'center', fontStyle: 'italic' }}>{project.description}</p>
-        )}
-        {orderedSections.map((sec) => {
+      {(() => {
+        const cfg = project.documentConfig;
+        const paddingCss =
+          cfg?.margins === 'abnt'
+            ? '30mm 20mm 20mm 30mm'
+            : cfg?.margins === 'apa'
+              ? '25.4mm'
+              : cfg?.margins === 'ieee'
+                ? '19mm 16mm'
+                : cfg?.margins === 'compact'
+                  ? '15mm'
+                  : cfg?.margins === 'wide'
+                    ? '35mm'
+                    : '25mm';
+        const fontCss =
+          cfg?.fontFamily === 'sans'
+            ? 'var(--font-sans)'
+            : cfg?.fontFamily === 'palatino'
+              ? '"Palatino Linotype", Palatino, Georgia, serif'
+              : cfg?.fontFamily === 'garamond'
+                ? 'Garamond, Georgia, serif'
+                : '"Times New Roman", Georgia, serif';
+        return (
+          <div
+            className="print-only-manuscript"
+            style={{
+              padding: paddingCss,
+              fontFamily: fontCss,
+              fontSize: `${cfg?.fontSizePt ?? 12}pt`,
+              lineHeight: cfg?.lineSpacing ?? 1.5
+            }}
+          >
+            <h1 style={{ textAlign: 'center', fontFamily: 'inherit' }}>{project.title}</h1>
+            {cfg?.subtitle?.trim() && (
+              <div style={{ textAlign: 'center', fontSize: '1.08em' }}>{cfg.subtitle}</div>
+            )}
+            {cfg && cfg.authors.length > 0 && (
+              <div style={{ textAlign: 'center', fontSize: '0.92em', marginTop: 6 }}>
+                {cfg.authors
+                  .map(
+                    (a) =>
+                      `${a.name}${a.corresponding ? '*' : ''}${a.affiliation ? ` (${a.affiliation})` : ''}`
+                  )
+                  .join(' • ')}
+              </div>
+            )}
+            {project.description && (
+              <p style={{ textAlign: 'center', fontStyle: 'italic' }}>{project.description}</p>
+            )}
+            {cfg?.abstractText?.trim() && (
+              <div style={{ marginTop: 12, marginBottom: 12, fontSize: '0.92em' }}>
+                <strong>Abstract: </strong>
+                {cfg.abstractText}
+                {cfg.keywords?.trim() && (
+                  <div style={{ marginTop: 4 }}>
+                    <strong>Keywords: </strong>
+                    {cfg.keywords}
+                  </div>
+                )}
+              </div>
+            )}
+            <div style={{ columnCount: cfg?.columns ?? 1, columnGap: 24 }}>
+            {orderedSections.map((sec) => {
           const offsets = sectionMediaOffsets.get(sec.id) ?? { figureOffset: 0, tableOffset: 0 };
           return (
             <section key={sec.id} style={{ marginTop: 18 }}>
@@ -440,6 +611,7 @@ export function ExportModal({
             </section>
           );
         })}
+            </div>
         {mediaLists.figures.length > 0 && (
           <section style={{ marginTop: 22 }}>
             <h2
@@ -499,7 +671,9 @@ export function ExportModal({
             ))}
           </section>
         )}
-      </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

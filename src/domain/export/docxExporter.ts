@@ -4,6 +4,8 @@ import {
   HeadingLevel,
   ImageRun,
   Packer,
+  PageBreak,
+  PageOrientation,
   Paragraph,
   Table,
   TableCell,
@@ -187,6 +189,9 @@ function buildParagraphsForContent(
         );
         break;
       case 'hr':
+        break;
+      case 'page_break':
+        paragraphs.push(new Paragraph({ children: [new PageBreak()] }));
         break;
       case 'footnotes':
         for (const fn of block.items) {
@@ -401,6 +406,40 @@ export function buildDocxDocument(
     })
   ];
 
+  const cfg = project.documentConfig;
+  if (cfg?.subtitle?.trim()) {
+    children.push(
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        spacing: { after: 160 },
+        children: [
+          new TextRun({
+            text: cfg.subtitle.trim(),
+            italics: true,
+            font: 'Times New Roman',
+            size: 24
+          })
+        ]
+      })
+    );
+  }
+  if (cfg && cfg.authors.length > 0) {
+    children.push(
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        spacing: { after: 200 },
+        children: [
+          new TextRun({
+            text: cfg.authors
+              .map((a) => `${a.name}${a.corresponding ? '*' : ''}${a.affiliation ? ` (${a.affiliation})` : ''}`)
+              .join(' • '),
+            font: 'Times New Roman',
+            size: 22
+          })
+        ]
+      })
+    );
+  }
   if (project.description?.trim()) {
     children.push(
       new Paragraph({
@@ -418,6 +457,28 @@ export function buildDocxDocument(
   }
 
   const styleMeta = getCslStyleMeta(style);
+  if (cfg?.abstractText?.trim()) {
+    children.push(
+      new Paragraph({
+        spacing: { line: 280, after: 160 },
+        children: [
+          new TextRun({ text: 'Abstract: ', bold: true, font: 'Times New Roman', size: 22 }),
+          new TextRun({ text: cfg.abstractText.trim(), font: 'Times New Roman', size: 22 })
+        ]
+      })
+    );
+    if (cfg.keywords?.trim()) {
+      children.push(
+        new Paragraph({
+          spacing: { line: 280, after: 220 },
+          children: [
+            new TextRun({ text: 'Keywords: ', bold: true, font: 'Times New Roman', size: 22 }),
+            new TextRun({ text: cfg.keywords.trim(), italics: true, font: 'Times New Roman', size: 22 })
+          ]
+        })
+      );
+    }
+  }
   const allTexts = orderedSections.map((s) => s.content);
   const allLinkedIds = orderedSections.flatMap((s) => s.links.map((l) => l.referenceId));
   const numericOrder = buildDocumentNumericOrder(allTexts, project.references, allLinkedIds);
@@ -428,12 +489,14 @@ export function buildDocxDocument(
     children.push(
       new Paragraph({
         heading: HeadingLevel.HEADING_1,
+        keepNext: true,
         alignment: styleMeta.centeredLevel1 ? AlignmentType.CENTER : AlignmentType.LEFT,
         spacing: { before: 260, after: 140 },
         children: [
           new TextRun({
             text: formatSectionHeading(section.title, section.order, style),
             bold: true,
+            color: '111111',
             font: 'Times New Roman',
             size: 26
           })
@@ -538,12 +601,15 @@ export function buildDocxDocument(
     children.push(
       new Paragraph({
         heading: HeadingLevel.HEADING_1,
+        keepNext: true,
+        pageBreakBefore: style === 'apa' || style === 'abnt',
         alignment: styleMeta.centeredLevel1 ? AlignmentType.CENTER : AlignmentType.LEFT,
         spacing: { before: 320, after: 160 },
         children: [
           new TextRun({
             text: styleMeta.bibliographyHeading,
             bold: true,
+            color: '111111',
             font: 'Times New Roman',
             size: 26
           })
@@ -569,16 +635,48 @@ export function buildDocxDocument(
     }
   }
 
+  const marginMm =
+    cfg?.margins === 'apa'
+      ? { top: 25.4, left: 25.4, bottom: 25.4, right: 25.4 }
+      : cfg?.margins === 'ieee'
+        ? { top: 19, left: 16, bottom: 19, right: 16 }
+        : cfg?.margins === 'compact'
+          ? { top: 15, left: 15, bottom: 15, right: 15 }
+          : cfg?.margins === 'wide'
+            ? { top: 35, left: 35, bottom: 35, right: 35 }
+            : cfg?.margins === 'standard'
+              ? { top: 25, left: 25, bottom: 25, right: 25 }
+              : { top: 30, left: 30, bottom: 20, right: 20 };
+
+  const sizeMm =
+    cfg?.pageSize === 'letter'
+      ? { width: 215.9, height: 279.4 }
+      : cfg?.pageSize === 'a5'
+        ? { width: 148, height: 210 }
+        : cfg?.pageSize === 'legal'
+          ? { width: 215.9, height: 355.6 }
+          : cfg?.pageSize === 'executive'
+            ? { width: 184.15, height: 266.7 }
+            : { width: 210, height: 297 };
+
   return new Document({
     sections: [
       {
         properties: {
           page: {
+            size: {
+              width: convertMillimetersToTwip(sizeMm.width),
+              height: convertMillimetersToTwip(sizeMm.height),
+              orientation:
+                cfg?.orientation === 'landscape'
+                  ? PageOrientation.LANDSCAPE
+                  : PageOrientation.PORTRAIT
+            },
             margin: {
-              top: convertMillimetersToTwip(30),
-              left: convertMillimetersToTwip(30),
-              bottom: convertMillimetersToTwip(20),
-              right: convertMillimetersToTwip(20)
+              top: convertMillimetersToTwip(marginMm.top),
+              left: convertMillimetersToTwip(marginMm.left),
+              bottom: convertMillimetersToTwip(marginMm.bottom),
+              right: convertMillimetersToTwip(marginMm.right)
             }
           }
         },

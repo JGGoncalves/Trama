@@ -57,6 +57,35 @@ export async function setDesktopActiveProject(projectName: string): Promise<void
   await tauri.invoke<string>('set_active_project_folder', { projectName });
 }
 
+export async function saveDesktopFileWithDialog(
+  defaultName: string,
+  content: string | Blob | Uint8Array
+): Promise<string | null> {
+  const tauri = getTauriInternals();
+  if (!tauri) return null;
+  let bytes: Uint8Array;
+  if (typeof content === 'string') {
+    bytes = new TextEncoder().encode(content);
+  } else if (content instanceof Blob) {
+    bytes = new Uint8Array(await content.arrayBuffer());
+  } else {
+    bytes = content;
+  }
+  return tauri.invoke<string | null>('save_file_with_dialog', {
+    defaultName,
+    bytes: Array.from(bytes)
+  });
+}
+
+export async function printDesktopOrWebWindow(): Promise<void> {
+  const tauri = getTauriInternals();
+  if (tauri) {
+    await tauri.invoke<void>('print_current_window');
+    return;
+  }
+  window.print();
+}
+
 export async function desktopAwareFetch(
   input: RequestInfo | URL,
   init?: RequestInit
@@ -120,6 +149,46 @@ export async function compileDesktopLatexToPdf(
     texContent,
     bibContent
   });
+}
+
+export interface PublishingEnginesStatus {
+  pandoc: string | null;
+  typst: string | null;
+  latex: string | null;
+}
+
+export async function getDesktopPublishingEngines(): Promise<PublishingEnginesStatus | null> {
+  const tauri = getTauriInternals();
+  if (!tauri) return null;
+  return tauri.invoke<PublishingEnginesStatus>('get_publishing_engines');
+}
+
+export async function exportDesktopViaPandoc(params: {
+  mdContent: string;
+  bibContent: string;
+  format: 'pdf' | 'docx' | 'typst' | 'latex' | 'html';
+  defaultName: string;
+  papersize?: string;
+  fontsize?: string;
+}): Promise<{ ok: boolean; saved_path: string | null; message: string } | null> {
+  const tauri = getTauriInternals();
+  if (!tauri) return null;
+  return tauri.invoke<{ ok: boolean; saved_path: string | null; message: string }>(
+    'export_via_pandoc',
+    params
+  );
+}
+
+export async function compileDesktopTypstToPdf(
+  typContent: string,
+  defaultName: string
+): Promise<{ ok: boolean; saved_path: string | null; message: string } | null> {
+  const tauri = getTauriInternals();
+  if (!tauri) return null;
+  return tauri.invoke<{ ok: boolean; saved_path: string | null; message: string }>(
+    'compile_typst_to_pdf',
+    { typContent, defaultName }
+  );
 }
 
 export async function saveDesktopImageAsset(

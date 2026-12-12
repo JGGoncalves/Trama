@@ -67,6 +67,8 @@ export function App() {
     saveSectionRevision,
     restoreSectionRevision,
     createWorkspace,
+    importLaTeX,
+    loadSampleWorkspace,
     switchWorkspace,
     deleteWorkspace,
     importObsidianFiles,
@@ -312,13 +314,6 @@ export function App() {
         </nav>
 
         <div className="sidebar-footer" style={{ width: '100%' }}>
-          {!sidebarCollapsed && (
-            <div className="topbar-meta" style={{ padding: '0 4px' }}>
-              {project.references.length} refs • {project.noteCards.length} notes •{' '}
-              {project.sections.length} sections
-            </div>
-          )}
-
           {!sidebarCollapsed && workspaces.length > 1 && (
             <div className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
               <select
@@ -366,65 +361,79 @@ export function App() {
             {!sidebarCollapsed && <span className="mono">⌘K</span>}
           </button>
 
-          <button
-            className="btn btn-sm"
-            onClick={toggleTheme}
-            title={theme === 'light' ? 'Switch to Dark mode' : 'Switch to Light mode'}
-            style={sidebarCollapsed ? { justifyContent: 'center', width: '100%' } : undefined}
+          <div
+            className="row"
+            style={{
+              gap: 6,
+              flexDirection: sidebarCollapsed ? 'column' : 'row',
+              width: '100%'
+            }}
           >
-            {theme === 'light' ? <Moon size={14} /> : <Sun size={14} />}
-            {!sidebarCollapsed && (theme === 'light' ? 'Dark Mode' : 'Light Mode')}
-          </button>
+            <button
+              className="btn btn-sm"
+              onClick={() => setNewProjectOpen(true)}
+              title="New project"
+              style={sidebarCollapsed ? { justifyContent: 'center', width: '100%' } : { flex: 1 }}
+            >
+              <FolderPlus size={14} />
+              {!sidebarCollapsed && 'New'}
+            </button>
 
-          <button
-            className="btn btn-sm"
-            onClick={() => setNewProjectOpen(true)}
-            title="New project"
-            style={sidebarCollapsed ? { justifyContent: 'center', width: '100%' } : undefined}
-          >
-            <FolderPlus size={14} />
-            {!sidebarCollapsed && 'New Project'}
-          </button>
+            <button
+              className="btn btn-sm"
+              onClick={() => setExportOpen(true)}
+              title="Export & Backup"
+              style={sidebarCollapsed ? { justifyContent: 'center', width: '100%' } : { flex: 1 }}
+            >
+              <Download size={14} />
+              {!sidebarCollapsed && 'Export'}
+            </button>
+          </div>
 
-          <button
-            className="btn btn-sm"
-            onClick={() => setExportOpen(true)}
-            title="Export & Backup"
-            style={sidebarCollapsed ? { justifyContent: 'center', width: '100%' } : undefined}
+          <div
+            className="row"
+            style={{
+              justifyContent: sidebarCollapsed ? 'center' : 'space-between',
+              flexDirection: sidebarCollapsed ? 'column' : 'row',
+              gap: 4,
+              paddingTop: 4,
+              borderTop: '1px solid var(--border-subtle)',
+              width: '100%'
+            }}
           >
-            <Download size={14} />
-            {!sidebarCollapsed && 'Export & Backup'}
-          </button>
-
-          <button
-            className="btn btn-sm btn-ghost"
-            onClick={() => setSettingsOpen(true)}
-            title="General Settings (⌘,)"
-            style={sidebarCollapsed ? { justifyContent: 'center', width: '100%' } : undefined}
-          >
-            <Settings size={14} />
-            {!sidebarCollapsed && 'Settings'}
-          </button>
-
-          <button
-            className="btn btn-sm btn-ghost"
-            onClick={() => setShortcutsOpen(true)}
-            title="Shortcuts & Syntax Guide"
-            style={sidebarCollapsed ? { justifyContent: 'center', width: '100%' } : undefined}
-          >
-            <HelpCircle size={14} />
-            {!sidebarCollapsed && 'Shortcuts'}
-          </button>
-
-          <button
-            className="btn btn-sm btn-ghost"
-            onClick={() => setOnboardingOpen(true)}
-            title="Initial Setup"
-            style={sidebarCollapsed ? { justifyContent: 'center', width: '100%' } : undefined}
-          >
-            <Sparkles size={14} />
-            {!sidebarCollapsed && 'Setup'}
-          </button>
+            <button
+              className="btn btn-sm btn-ghost"
+              onClick={toggleTheme}
+              title={theme === 'light' ? 'Switch to Dark mode' : 'Switch to Light mode'}
+              aria-label={theme === 'light' ? 'Switch to Dark mode' : 'Switch to Light mode'}
+            >
+              {theme === 'light' ? <Moon size={14} /> : <Sun size={14} />}
+            </button>
+            <button
+              className="btn btn-sm btn-ghost"
+              onClick={() => setSettingsOpen(true)}
+              title="General Settings (⌘,)"
+              aria-label="General Settings"
+            >
+              <Settings size={14} />
+            </button>
+            <button
+              className="btn btn-sm btn-ghost"
+              onClick={() => setShortcutsOpen(true)}
+              title="Shortcuts & Syntax Guide"
+              aria-label="Shortcuts & Syntax Guide"
+            >
+              <HelpCircle size={14} />
+            </button>
+            <button
+              className="btn btn-sm btn-ghost"
+              onClick={() => setOnboardingOpen(true)}
+              title="Initial Setup"
+              aria-label="Initial Setup"
+            >
+              <Sparkles size={14} />
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -434,6 +443,7 @@ export function App() {
             <LibraryView
               references={project.references}
               noteCards={project.noteCards}
+              sections={project.sections}
               noteCountByRef={noteCountByRef}
               storedPdfRefIds={storedPdfRefIds}
               onAddReference={addReference}
@@ -451,6 +461,10 @@ export function App() {
                 setReaderRefId(refId);
                 setReaderInitialPage(undefined);
                 setActiveTab('reader');
+              }}
+              onOpenSectionInEditor={(sectionId) => {
+                setEditorInitialSectionId(sectionId);
+                setActiveTab('editor');
               }}
               onPdfAttached={(refId) =>
                 setStoredPdfRefIds((prev) => new Set(prev).add(refId))
@@ -473,6 +487,10 @@ export function App() {
                 setReaderInitialPage(page);
                 setActiveTab('reader');
               }}
+              onOpenSectionInEditor={(sectionId) => {
+                setEditorInitialSectionId(sectionId);
+                setActiveTab('editor');
+              }}
             />
           )}
 
@@ -484,6 +502,7 @@ export function App() {
               initialRefId={readerRefId}
               initialPage={readerInitialPage}
               onAddNoteCard={addNoteCard}
+              onRemoveNoteCard={removeNoteCard}
               onSaveAndCiteInSection={async (input, sectionId) => {
                 const ref = project.references.find((r) => r.id === input.referenceId);
                 if (!ref) return;
@@ -550,6 +569,7 @@ export function App() {
               onUpdateSectionWordTarget={updateSectionWordTarget}
               onUpdateSection={updateSectionContent}
               onUpdateProjectMetadata={updateProjectMetadata}
+              onImportLaTeX={importLaTeX}
               onReorderSection={reorderSection}
               onLinkCitation={linkCitationToSection}
               onUnlinkCitation={unlinkCitationFromSection}
@@ -656,7 +676,10 @@ export function App() {
             await createWorkspace(title, template);
             setActiveTab('editor');
           }}
-          onStartWithSample={() => setActiveTab('library')}
+          onStartWithSample={async (title) => {
+            await loadSampleWorkspace(title);
+            setActiveTab('library');
+          }}
           onOpenObsidianImport={() => setActiveTab('notes')}
           onClose={closeOnboarding}
         />

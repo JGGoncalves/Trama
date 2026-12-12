@@ -11,6 +11,7 @@ import {
   normalizeTags,
   type CreateNoteCardInput,
   type CreateReferenceInput,
+  type DocumentLayoutConfig,
   type NoteCard,
   type NoteCardType,
   type NoteRelationKind,
@@ -58,7 +59,8 @@ export class ProjectRepository {
     project: ResearchProject,
     title: string,
     description?: string,
-    wordTarget?: number
+    wordTarget?: number,
+    documentConfig?: DocumentLayoutConfig
   ): Promise<ResearchProject> {
     const cleanTitle = title.trim() || project.title;
     const cleanDescription = description?.trim() ? description.trim() : undefined;
@@ -66,7 +68,8 @@ export class ProjectRepository {
       ...project,
       title: cleanTitle,
       description: cleanDescription,
-      wordTarget: wordTarget !== undefined ? wordTarget : project.wordTarget
+      wordTarget: wordTarget !== undefined ? wordTarget : project.wordTarget,
+      documentConfig: documentConfig !== undefined ? documentConfig : project.documentConfig
     });
   }
 
@@ -272,6 +275,7 @@ export class ProjectRepository {
       referenceId?: string;
       type?: NoteCardType;
       content?: string;
+      observation?: string;
       location?: string;
       concepts?: string[];
     }
@@ -286,6 +290,8 @@ export class ProjectRepository {
           referenceId: patch.referenceId ?? c.referenceId,
           type: patch.type ?? c.type,
           content: patch.content !== undefined ? patch.content.trim() : c.content,
+          observation:
+            patch.observation !== undefined ? patch.observation.trim() || undefined : c.observation,
           location:
             patch.location !== undefined ? patch.location.trim() || undefined : c.location,
           concepts: patch.concepts !== undefined ? normalizeTags(patch.concepts) : c.concepts,
