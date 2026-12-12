@@ -25,9 +25,6 @@ export function validateReference(ref: Partial<Reference>): ValidationIssue[] {
 export function validateNoteCard(card: Partial<NoteCard>): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
 
-  if (!card.referenceId?.trim()) {
-    issues.push({ severity: 'error', field: 'referenceId', message: 'Note must be linked to a reference.' });
-  }
   if (!card.content?.trim()) {
     issues.push({ severity: 'error', field: 'content', message: 'Note content cannot be empty.' });
   }

@@ -50,6 +50,7 @@ import { searchQuickCitations, type QuickCitationMatch } from '../../domain/sear
 
 interface SectionEditorViewProps {
   project: ResearchProject;
+  initialSectionId?: string;
   defaultCitationStyle?: CitationStyle;
   defaultCitationPlacement?: CitationPlacement;
   defaultViewMode?: EditorViewMode;
@@ -71,6 +72,7 @@ type EditorViewMode = 'edit' | 'split' | 'full_document';
 
 export function SectionEditorView({
   project,
+  initialSectionId,
   defaultCitationStyle = 'apa',
   defaultCitationPlacement = 'parenthetical',
   defaultViewMode = 'edit',
@@ -92,7 +94,15 @@ export function SectionEditorView({
     [project.sections]
   );
 
-  const [activeSectionId, setActiveSectionId] = useState<string>(orderedSections[0]?.id ?? '');
+  const [activeSectionId, setActiveSectionId] = useState<string>(
+    initialSectionId || orderedSections[0]?.id || ''
+  );
+
+  useEffect(() => {
+    if (initialSectionId) {
+      setActiveSectionId(initialSectionId);
+    }
+  }, [initialSectionId]);
   const [newSectionTitle, setNewSectionTitle] = useState('');
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickQuery, setQuickQuery] = useState('');
@@ -1450,11 +1460,16 @@ export function SectionEditorView({
                           gap: 4
                         }}
                       >
-                        <div className="row" style={{ justifyContent: 'space-between' }}>
-                          <span className="mono">@{ref?.citeKey ?? 'source'}</span>
+                        <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'nowrap', gap: 6 }}>
+                          <span
+                            className="mono"
+                            style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}
+                          >
+                            @{ref?.citeKey ?? 'source'}
+                          </span>
                           <button
                             className="btn btn-sm btn-ghost"
-                            style={{ padding: '2px 5px' }}
+                            style={{ padding: '2px 5px', flexShrink: 0 }}
                             title="Unlink source and remove its citation markers from this section"
                             onClick={() => void handleUnlinkSource(link.id)}
                           >

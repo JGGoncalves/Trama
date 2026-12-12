@@ -171,7 +171,7 @@ export function NotesView({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    const targetRefId = referenceId || references[0]?.id || '';
+    const targetRefId = referenceId;
     const issues = validateNoteCard({ referenceId: targetRefId, type, content, location });
     if (hasBlockingErrors(issues)) {
       setFormError(
@@ -249,12 +249,13 @@ export function NotesView({
 
           <div className="grid-2">
             <div className="field">
-              <label>Reference *</label>
+              <label>Reference (optional)</label>
               <select
                 className="select"
-                value={referenceId || references[0]?.id || ''}
+                value={referenceId}
                 onChange={(e) => setReferenceId(e.target.value)}
               >
+                <option value="">Standalone note (no reference)</option>
                 {references.map((r) => (
                   <option key={r.id} value={r.id}>
                     @{r.citeKey} — {r.title}
@@ -315,7 +316,7 @@ export function NotesView({
           </div>
 
           <div className="row" style={{ justifyContent: 'flex-end' }}>
-            <button type="submit" className="btn btn-primary" disabled={references.length === 0}>
+            <button type="submit" className="btn btn-primary">
               Save Note
             </button>
           </div>
@@ -482,6 +483,7 @@ export function NotesView({
                       value={editRefId}
                       onChange={(e) => setEditRefId(e.target.value)}
                     >
+                      <option value="">Standalone note (no reference)</option>
                       {references.map((r) => (
                         <option key={r.id} value={r.id}>
                           @{r.citeKey} — {r.title}

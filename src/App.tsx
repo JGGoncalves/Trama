@@ -79,6 +79,7 @@ export function App() {
   const [noteRefFilter, setNoteRefFilter] = useState<string>('');
   const [readerRefId, setReaderRefId] = useState<string>('');
   const [readerInitialPage, setReaderInitialPage] = useState<number | undefined>(undefined);
+  const [editorInitialSectionId, setEditorInitialSectionId] = useState<string | undefined>(undefined);
   const [storedPdfRefIds, setStoredPdfRefIds] = useState<Set<string>>(new Set());
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [theme, setTheme] = useState<ThemeMode>(() => {
@@ -524,6 +525,7 @@ export function App() {
                   ? `${sec.content.trimEnd()}\n\n${bullets.join('\n')}`
                   : bullets.join('\n');
                 await updateSectionContent(sectionId, nextContent, sec.title);
+                setEditorInitialSectionId(sectionId);
                 setActiveTab('editor');
               }}
             />
@@ -532,6 +534,7 @@ export function App() {
           {activeTab === 'editor' && (
             <SectionEditorView
               project={project}
+              initialSectionId={editorInitialSectionId}
               defaultCitationStyle={settings.defaultCitationStyle}
               defaultCitationPlacement={settings.defaultCitationPlacement}
               defaultViewMode={settings.defaultEditorViewMode}
