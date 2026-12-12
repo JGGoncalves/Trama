@@ -132,51 +132,14 @@ export async function downloadOpenAccessPdf(
   return { fileName, mode: 'web' };
 }
 
-export interface DesktopLatexCompileResult {
-  ok: boolean;
-  engine: string | null;
-  pdf_path: string | null;
-  message: string;
-}
-
-export async function compileDesktopLatexToPdf(
-  texContent: string,
-  bibContent: string
-): Promise<DesktopLatexCompileResult | null> {
-  const tauri = getTauriInternals();
-  if (!tauri) return null;
-  return tauri.invoke<DesktopLatexCompileResult>('compile_latex_to_pdf', {
-    texContent,
-    bibContent
-  });
-}
-
 export interface PublishingEnginesStatus {
-  pandoc: string | null;
   typst: string | null;
-  latex: string | null;
 }
 
 export async function getDesktopPublishingEngines(): Promise<PublishingEnginesStatus | null> {
   const tauri = getTauriInternals();
   if (!tauri) return null;
   return tauri.invoke<PublishingEnginesStatus>('get_publishing_engines');
-}
-
-export async function exportDesktopViaPandoc(params: {
-  mdContent: string;
-  bibContent: string;
-  format: 'pdf' | 'docx' | 'typst' | 'latex' | 'html';
-  defaultName: string;
-  papersize?: string;
-  fontsize?: string;
-}): Promise<{ ok: boolean; saved_path: string | null; message: string } | null> {
-  const tauri = getTauriInternals();
-  if (!tauri) return null;
-  return tauri.invoke<{ ok: boolean; saved_path: string | null; message: string }>(
-    'export_via_pandoc',
-    params
-  );
 }
 
 export async function compileDesktopTypstToPdf(

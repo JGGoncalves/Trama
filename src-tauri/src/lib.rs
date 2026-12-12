@@ -313,14 +313,6 @@ fn read_image_bytes(app: tauri::AppHandle, file_name: String) -> Result<Vec<u8>,
     fs::read(&path).map_err(|e| format!("Failed to read image {safe_name}: {e}"))
 }
 
-#[derive(serde::Serialize)]
-struct LatexCompileResult {
-    ok: bool,
-    engine: Option<String>,
-    pdf_path: Option<String>,
-    message: String,
-}
-
 fn find_binary(candidates: &[&str]) -> Option<(String, std::path::PathBuf)> {
     let search_dirs = [
         "/Library/TeX/texbin",
@@ -377,23 +369,15 @@ fn find_binary(candidates: &[&str]) -> Option<(String, std::path::PathBuf)> {
     None
 }
 
-fn find_latex_engine() -> Option<(String, std::path::PathBuf)> {
-    find_binary(&["tectonic", "xelatex", "pdflatex", "lualatex"])
-}
-
 #[derive(serde::Serialize)]
 struct PublishingEnginesStatus {
-    pandoc: Option<String>,
     typst: Option<String>,
-    latex: Option<String>,
 }
 
 #[tauri::command]
 fn get_publishing_engines() -> PublishingEnginesStatus {
     PublishingEnginesStatus {
-        pandoc: find_binary(&["pandoc"]).map(|(n, _)| n),
         typst: find_binary(&["typst"]).map(|(n, _)| n),
-        latex: find_latex_engine().map(|(n, _)| n),
     }
 }
 
@@ -402,101 +386,6 @@ struct PandocExportResult {
     ok: bool,
     saved_path: Option<String>,
     message: String,
-}
-
-#[tauri::command]
-fn export_via_pandoc(
-    app: tauri::AppHandle,
-    md_content: String,
-    bib_content: String,
-    format: String,
-    default_name: String,
-    papersize: Option<String>,
-    fontsize: Option<String>,
-) -> Result<PandocExportResult, String> {
-    let Some((_, pandoc_bin)) = find_binary(&["pandoc"]) else {
-        return Ok(PandocExportResult {
-            ok: false,
-            saved_path: None,
-            message: "Pandoc not found on PATH (/opt/homebrew/bin, /usr/local/bin). Install Pandoc (`brew install pandoc`) to enable Pandoc publishing.".to_string(),
-        });
-    };
-
-    let ws = workspace_dir(&app)?;
-    let editor_dir = ws.join("editor");
-    fs::create_dir_all(&editor_dir).map_err(|e| format!("Failed to create editor dir: {e}"))?;
-
-    let md_path = editor_dir.join("trama-pandoc-input.md");
-    let bib_path = editor_dir.join("trama-references.bib");
-    let out_ext = match format.as_str() {
-        "pdf" => "pdf",
-        "docx" => "docx",
-        "typst" => "typ",
-        "latex" => "tex",
-        "html" => "html",
-        _ => "docx",
-    };
-    let out_path = editor_dir.join(format!("trama-pandoc-output.{out_ext}"));
-
-    fs::write(&md_path, md_content).map_err(|e| format!("Failed to write markdown: {e}"))?;
-    fs::write(&bib_path, bib_content).map_err(|e| format!("Failed to write bib: {e}"))?;
-
-    let mut cmd = Command::new(&pandoc_bin);
-    cmd.current_dir(&editor_dir)
-        .arg(&md_path)
-        .arg("--citeproc")
-        .arg("--bibliography")
-        .arg(&bib_path)
-        .arg("-o")
-        .arg(&out_path);
-
-    if format == "pdf" {
-        if let Some((_, typst_bin)) = find_binary(&["typst"]) {
-            cmd.arg(format!("--pdf-engine={}", typst_bin.display()));
-        } else if let Some((_, latex_bin)) = find_latex_engine() {
-            cmd.arg(format!("--pdf-engine={}", latex_bin.display()));
-        } else {
-            return Ok(PandocExportResult {
-                ok: false,
-                saved_path: None,
-                message: "Pandoc requires Typst (`brew install typst`) or LaTeX (`brew install tectonic`) to render PDF.".to_string(),
-            });
-        }
-    } else if format == "typst" {
-        cmd.arg("-t").arg("typst");
-    }
-
-    if let Some(ps) = papersize {
-        cmd.arg("-V").arg(format!("papersize={ps}"));
-    }
-    if let Some(fs_pt) = fontsize {
-        cmd.arg("-V").arg(format!("fontsize={fs_pt}"));
-    }
-
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed to run pandoc: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Ok(PandocExportResult {
-            ok: false,
-            saved_path: None,
-            message: format!("Pandoc failed: {}", stderr.lines().take(5).collect::<Vec<_>>().join(" ")),
-        });
-    }
-
-    let bytes = fs::read(&out_path).map_err(|e| format!("Failed to read pandoc output: {e}"))?;
-    let saved_path = save_file_with_dialog(default_name, bytes)?;
-    Ok(PandocExportResult {
-        ok: saved_path.is_some(),
-        saved_path: saved_path.clone(),
-        message: if let Some(p) = saved_path {
-            format!("Pandoc exported to {p}")
-        } else {
-            "Save cancelled.".to_string()
-        },
-    })
 }
 
 const ABNT_CSL: &str = include_str!("../resources/abnt.csl");
@@ -756,91 +645,6 @@ fn compile_typst_to_pdf(
 }
 
 #[tauri::command]
-fn compile_latex_to_pdf(
-    app: tauri::AppHandle,
-    tex_content: String,
-    bib_content: String,
-) -> Result<LatexCompileResult, String> {
-    let ws = workspace_dir(&app)?;
-    let editor_dir = ws.join("editor");
-    fs::create_dir_all(&editor_dir).map_err(|e| format!("Failed to create editor dir: {e}"))?;
-
-    let tex_path = editor_dir.join("trama-manuscript.tex");
-    let bib_path = editor_dir.join("trama-references.bib");
-    let pdf_path = editor_dir.join("trama-manuscript.pdf");
-
-    fs::write(&tex_path, tex_content).map_err(|e| format!("Failed to write .tex: {e}"))?;
-    fs::write(&bib_path, bib_content).map_err(|e| format!("Failed to write .bib: {e}"))?;
-
-    let Some((engine, bin_path)) = find_latex_engine() else {
-        return Ok(LatexCompileResult {
-            ok: false,
-            engine: None,
-            pdf_path: None,
-            message: "No local LaTeX engine found (tectonic, xelatex, pdflatex, or lualatex). Saved .tex and .bib to workspace/editor/; install Tectonic or MacTeX/TeX Live, or use the PDF button for instant print-to-PDF.".to_string(),
-        });
-    };
-
-    let output = if engine == "tectonic" {
-        Command::new(&bin_path)
-            .arg(&tex_path)
-            .current_dir(&editor_dir)
-            .output()
-            .map_err(|e| format!("Failed to run {engine}: {e}"))?
-    } else {
-        let first = Command::new(&bin_path)
-            .args(["-interaction=nonstopmode", "-halt-on-error", "trama-manuscript.tex"])
-            .current_dir(&editor_dir)
-            .output()
-            .map_err(|e| format!("Failed to run {engine}: {e}"))?;
-        if first.status.success() {
-            if let Ok(bibtex_out) = Command::new("bibtex")
-                .arg("trama-manuscript")
-                .current_dir(&editor_dir)
-                .output()
-            {
-                let _ = bibtex_out;
-                let _ = Command::new(&bin_path)
-                    .args(["-interaction=nonstopmode", "trama-manuscript.tex"])
-                    .current_dir(&editor_dir)
-                    .output();
-            }
-            Command::new(&bin_path)
-                .args(["-interaction=nonstopmode", "trama-manuscript.tex"])
-                .current_dir(&editor_dir)
-                .output()
-                .map_err(|e| format!("Failed to run {engine}: {e}"))?
-        } else {
-            first
-        }
-    };
-
-    if output.status.success() && pdf_path.exists() {
-        return Ok(LatexCompileResult {
-            ok: true,
-            engine: Some(engine.clone()),
-            pdf_path: Some(pdf_path.to_string_lossy().to_string()),
-            message: format!("Compiled PDF with {engine} at {}", pdf_path.to_string_lossy()),
-        });
-    }
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let excerpt = if !stderr.trim().is_empty() {
-        stderr.chars().take(400).collect::<String>()
-    } else {
-        stdout.chars().rev().take(400).collect::<String>().chars().rev().collect::<String>()
-    };
-
-    Ok(LatexCompileResult {
-        ok: false,
-        engine: Some(engine.clone()),
-        pdf_path: None,
-        message: format!("{engine} compilation failed: {excerpt}"),
-    })
-}
-
-#[tauri::command]
 fn get_workspace_path(app: tauri::AppHandle) -> Result<String, String> {
     let ws = workspace_dir(&app)?;
     Ok(ws.to_string_lossy().to_string())
@@ -1007,7 +811,6 @@ pub fn run() {
             list_workspace_pdfs,
             save_image_bytes,
             read_image_bytes,
-            compile_latex_to_pdf,
             http_get_text,
             get_workspace_path,
             open_workspace_folder,
@@ -1016,7 +819,6 @@ pub fn run() {
             save_file_with_dialog,
             print_current_window,
             get_publishing_engines,
-            export_via_pandoc,
             compile_typst_to_pdf,
             preview_typst_pdf,
             format_bibliography_hayagriva

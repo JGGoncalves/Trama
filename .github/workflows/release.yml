@@ -50,37 +50,28 @@ jobs:
           npm run typecheck
           npm test
 
-      - name: Install Typst via Cargo & Pandoc sidecar (macOS)
+      - name: Install Typst sidecar (macOS)
         if: matrix.platform == 'macos-latest'
         run: |
-          mkdir -p src-tauri/binaries /tmp/sidecars
+          mkdir -p src-tauri/binaries
           cargo install typst-cli --force
           cp "$HOME/.cargo/bin/typst" src-tauri/binaries/typst-aarch64-apple-darwin
-          curl -fsSL "https://github.com/jgm/pandoc/releases/download/3.6.4/pandoc-3.6.4-arm64-macOS.zip" -o /tmp/sidecars/pandoc.zip
-          unzip -q -o /tmp/sidecars/pandoc.zip -d /tmp/sidecars/pandoc
-          cp /tmp/sidecars/pandoc/pandoc-3.6.4-arm64/bin/pandoc src-tauri/binaries/pandoc-aarch64-apple-darwin
           chmod +x src-tauri/binaries/*
 
-      - name: Install Typst via Cargo & Pandoc sidecar (Windows)
+      - name: Install Typst sidecar (Windows)
         if: matrix.platform == 'windows-latest'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path src-tauri/binaries, $env:TEMP\sidecars | Out-Null
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
           cargo install typst-cli --force
           Copy-Item "$env:USERPROFILE\.cargo\bin\typst.exe" "src-tauri/binaries/typst-x86_64-pc-windows-msvc.exe"
-          Invoke-WebRequest -Uri "https://github.com/jgm/pandoc/releases/download/3.6.4/pandoc-3.6.4-windows-x86_64.zip" -OutFile "$env:TEMP\sidecars\pandoc.zip"
-          Expand-Archive -Path "$env:TEMP\sidecars\pandoc.zip" -DestinationPath "$env:TEMP\sidecars\pandoc" -Force
-          Copy-Item "$env:TEMP\sidecars\pandoc\pandoc-3.6.4\pandoc.exe" "src-tauri/binaries/pandoc-x86_64-pc-windows-msvc.exe"
 
-      - name: Install Typst via Cargo & Pandoc sidecar (Linux)
+      - name: Install Typst sidecar (Linux)
         if: matrix.platform == 'ubuntu-22.04'
         run: |
-          mkdir -p src-tauri/binaries /tmp/sidecars
+          mkdir -p src-tauri/binaries
           cargo install typst-cli --force
           cp "$HOME/.cargo/bin/typst" src-tauri/binaries/typst-x86_64-unknown-linux-gnu
-          curl -fsSL "https://github.com/jgm/pandoc/releases/download/3.6.4/pandoc-3.6.4-linux-amd64.tar.gz" -o /tmp/sidecars/pandoc.tar.gz
-          tar -xzf /tmp/sidecars/pandoc.tar.gz -C /tmp/sidecars
-          cp /tmp/sidecars/pandoc-3.6.4/bin/pandoc src-tauri/binaries/pandoc-x86_64-unknown-linux-gnu
           chmod +x src-tauri/binaries/*
 
       - name: Build and publish Tauri release
