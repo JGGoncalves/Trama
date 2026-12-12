@@ -1,0 +1,23 @@
+[package]
+name = "trama"
+version = "0.1.0"
+description = "Trama — Academic Research, Atomic Notes & Structured Writing"
+authors = ["Trama"]
+edition = "2021"
+
+[lib]
+name = "trama_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "Trama"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", features = ["rustls-tls"] }

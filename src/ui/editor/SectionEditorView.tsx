@@ -1,0 +1,1500 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Bold,
+  BookMarked,
+  Columns2,
+  FileText,
+  Heading3,
+  History,
+  Image as ImageIcon,
+  Italic,
+  List,
+  Maximize2,
+  Minimize2,
+  Pencil,
+  Plus,
+  Printer,
+  Quote,
+  Search,
+  Table2,
+  Trash2,
+  Undo2,
+  Unlink
+} from 'lucide-react';
+import { saveImageAsset } from '../../data/adapters/imageStorage';
+import { checkSectionCoherence } from '../../domain/assistant/coherenceChecker';
+import {
+  CSL_STYLE_CATALOG,
+  buildDocumentNumericOrder,
+  extractCitedReferencesFromTexts,
+  formatBibliographyList,
+  formatInlineCitationStyled,
+  formatMediaCaption,
+  formatSectionHeading,
+  getCslStyleMeta,
+  getMediaListHeadings,
+  renderTextWithCitationStyle,
+  type CitationPlacement,
+  type CitationStyle
+} from '../../domain/citation/citationFormatter';
+import {
+  extractMediaListsFromSections,
+  parseMarkdownLatexBlocks,
+  resolveMediaCrossReferences
+} from '../../domain/editor/markdownLatex';
+import { MarkdownLatexPreview } from './MarkdownLatexPreview';
+import type { ResearchProject } from '../../domain/entities/types';
+import { searchQuickCitations, type QuickCitationMatch } from '../../domain/search/search';
+
+interface SectionEditorViewProps {
+  project: ResearchProject;
+  defaultCitationStyle?: CitationStyle;
+  defaultCitationPlacement?: CitationPlacement;
+  defaultViewMode?: EditorViewMode;
+  editorFontSize?: number;
+  showWordCount?: boolean;
+  onAddSection: (title: string) => Promise<void>;
+  onRemoveSection?: (sectionId: string) => Promise<void>;
+  onUpdateSectionWordTarget?: (sectionId: string, wordTarget?: number) => Promise<void>;
+  onUpdateSection: (sectionId: string, content: string, title?: string) => Promise<void>;
+  onUpdateProjectMetadata?: (title: string, description?: string) => Promise<void>;
+  onReorderSection: (sectionId: string, direction: 'up' | 'down') => Promise<void>;
+  onLinkCitation: (sectionId: string, referenceId: string, noteCardId?: string) => Promise<void>;
+  onUnlinkCitation: (sectionId: string, linkId: string) => Promise<void>;
+  onSaveRevision: (sectionId: string) => Promise<void>;
+  onRestoreRevision: (sectionId: string, revisionId: string) => Promise<void>;
+}
+
+type EditorViewMode = 'edit' | 'split' | 'full_document';
+
+export function SectionEditorView({
+  project,
+  defaultCitationStyle = 'apa',
+  defaultCitationPlacement = 'parenthetical',
+  defaultViewMode = 'edit',
+  editorFontSize = 15,
+  showWordCount = true,
+  onAddSection,
+  onRemoveSection,
+  onUpdateSectionWordTarget,
+  onUpdateSection,
+  onUpdateProjectMetadata,
+  onReorderSection,
+  onLinkCitation,
+  onUnlinkCitation,
+  onSaveRevision,
+  onRestoreRevision
+}: SectionEditorViewProps) {
+  const orderedSections = useMemo(
+    () => [...project.sections].sort((a, b) => a.order - b.order),
+    [project.sections]
+  );
+
+  const [activeSectionId, setActiveSectionId] = useState<string>(orderedSections[0]?.id ?? '');
+  const [newSectionTitle, setNewSectionTitle] = useState('');
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickQuery, setQuickQuery] = useState('');
+  const [citationStyle, setCitationStyle] = useState<CitationStyle>(defaultCitationStyle);
+  const styleMeta = getCslStyleMeta(citationStyle);
+  const [editingMeta, setEditingMeta] = useState(false);
+  const [metaTitle, setMetaTitle] = useState(project.title);
+  const [metaDescription, setMetaDescription] = useState(project.description ?? '');
+  const [citationPlacement, setCitationPlacement] =
+    useState<CitationPlacement>(defaultCitationPlacement);
+  const [viewMode, setViewMode] = useState<EditorViewMode>(defaultViewMode);
+  useEffect(() => {
+    setCitationStyle(defaultCitationStyle);
+  }, [defaultCitationStyle]);
+
+  useEffect(() => {
+    setCitationPlacement(defaultCitationPlacement);
+  }, [defaultCitationPlacement]);
+
+  const [focusMode, setFocusMode] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [bracketTrigger, setBracketTrigger] = useState<{ start: number; query: string } | null>(
+    null
+  );
+  const [bracketIndex, setBracketIndex] = useState(0);
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const activeSection =
+    orderedSections.find((s) => s.id === activeSectionId) ?? orderedSections[0] ?? null;
+
+  const [draftTitle, setDraftTitle] = useState(activeSection?.title ?? '');
+  const [draftContent, setDraftContent] = useState(activeSection?.content ?? '');
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving'>('saved');
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceQuery, setReplaceQuery] = useState('');
+  const undoStackRef = useRef<string[]>([]);
+  const redoStackRef = useRef<string[]>([]);
+  const saveTimerRef = useRef<number | null>(null);
+  const pendingSaveRef = useRef<{ sectionId: string; content: string; title: string } | null>(null);
+
+  const pushUndo = (prevValue: string) => {
+    const stack = undoStackRef.current;
+    if (stack.at(-1) !== prevValue) {
+      stack.push(prevValue);
+      if (stack.length > 60) stack.shift();
+      redoStackRef.current = [];
+    }
+  };
+
+  const handleUndo = () => {
+    if (!activeSection) return;
+    const prev = undoStackRef.current.pop();
+    if (prev === undefined) return;
+    redoStackRef.current.push(draftContent);
+    setDraftContent(prev);
+    flushSave(activeSection.id, prev, draftTitle);
+  };
+
+  const handleRedo = () => {
+    if (!activeSection) return;
+    const next = redoStackRef.current.pop();
+    if (next === undefined) return;
+    undoStackRef.current.push(draftContent);
+    setDraftContent(next);
+    flushSave(activeSection.id, next, draftTitle);
+  };
+
+  const flushPendingSave = () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const pending = pendingSaveRef.current;
+    if (pending) {
+      pendingSaveRef.current = null;
+      setSaveStatus('saving');
+      void onUpdateSection(pending.sectionId, pending.content, pending.title).finally(() =>
+        setSaveStatus('saved')
+      );
+    }
+  };
+
+  // Flush pendente ao trocar de seção ou desmontar o editor
+  useEffect(() => {
+    flushPendingSave();
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    setDraftTitle(activeSection?.title ?? '');
+    setDraftContent(activeSection?.content ?? '');
+    setSaveStatus('saved');
+    return () => {
+      flushPendingSave();
+    };
+  }, [activeSection?.id]);
+
+  // Sincroniza atualização externa (ex.: restaurar revisão ou citar do Leitor PDF)
+  useEffect(() => {
+    if (activeSection && activeSection.content !== draftContent && saveTimerRef.current === null) {
+      setDraftContent(activeSection.content);
+    }
+  }, [activeSection?.content]);
+
+  const flushSave = (secId: string, nextContent: string, nextTitle: string) => {
+    setSaveStatus('saving');
+    pendingSaveRef.current = { sectionId: secId, content: nextContent, title: nextTitle };
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      pendingSaveRef.current = null;
+      void onUpdateSection(secId, nextContent, nextTitle).finally(() => setSaveStatus('saved'));
+    }, 180);
+  };
+
+  const coherenceFindings = useMemo(
+    () =>
+      activeSection
+        ? checkSectionCoherence({ ...activeSection, content: draftContent }, project.references)
+        : [],
+    [activeSection, draftContent, project.references]
+  );
+
+  const wordCount = useMemo(() => {
+    const text = draftContent.trim();
+    return text ? text.split(/\s+/).length : 0;
+  }, [draftContent]);
+
+  const totalProjectWords = useMemo(() => {
+    return orderedSections.reduce((sum, sec) => {
+      const content = sec.id === activeSection?.id ? draftContent : sec.content;
+      const trimmed = content.trim();
+      return sum + (trimmed ? trimmed.split(/\s+/).length : 0);
+    }, 0);
+  }, [orderedSections, activeSection?.id, draftContent]);
+
+  const refById = useMemo(
+    () => new Map(project.references.map((r) => [r.id, r])),
+    [project.references]
+  );
+  const cardById = useMemo(
+    () => new Map(project.noteCards.map((c) => [c.id, c])),
+    [project.noteCards]
+  );
+
+  const quickMatches = useMemo(
+    () => searchQuickCitations(project.references, project.noteCards, quickQuery),
+    [project.references, project.noteCards, quickQuery]
+  );
+
+  const bracketMatches = useMemo(
+    () =>
+      bracketTrigger
+        ? searchQuickCitations(project.references, project.noteCards, bracketTrigger.query).slice(
+            0,
+            8
+          )
+        : [],
+    [project.references, project.noteCards, bracketTrigger]
+  );
+
+  const activeSectionRefs = useMemo(() => {
+    if (!activeSection) return [];
+    const cited = extractCitedReferencesFromTexts(
+      [draftContent],
+      project.references,
+      activeSection.links.map((l) => l.referenceId)
+    );
+    return formatBibliographyList(cited, citationStyle);
+  }, [activeSection, draftContent, project.references, citationStyle]);
+
+  const fullDocumentNumericOrder = useMemo(() => {
+    const allTexts = orderedSections.map((s) => s.content);
+    const allLinkedIds = orderedSections.flatMap((s) => s.links.map((l) => l.referenceId));
+    return buildDocumentNumericOrder(allTexts, project.references, allLinkedIds);
+  }, [orderedSections, project.references]);
+
+  const fullDocumentRefs = useMemo(() => {
+    const allTexts = orderedSections.map((s) => s.content);
+    const allLinkedIds = orderedSections.flatMap((s) => s.links.map((l) => l.referenceId));
+    const cited = extractCitedReferencesFromTexts(allTexts, project.references, allLinkedIds);
+    return formatBibliographyList(cited, citationStyle, fullDocumentNumericOrder);
+  }, [orderedSections, project.references, citationStyle, fullDocumentNumericOrder]);
+
+  const mediaLists = useMemo(
+    () => extractMediaListsFromSections(orderedSections),
+    [orderedSections]
+  );
+
+  const sectionMediaOffsets = useMemo(() => {
+    const map = new Map<string, { figureOffset: number; tableOffset: number }>();
+    let figCount = 0;
+    let tblCount = 0;
+    for (const sec of orderedSections) {
+      map.set(sec.id, { figureOffset: figCount, tableOffset: tblCount });
+      const blocks = parseMarkdownLatexBlocks(sec.content);
+      for (const b of blocks) {
+        if (b.type === 'figure') figCount += 1;
+        else if (b.type === 'table') tblCount += 1;
+      }
+    }
+    return map;
+  }, [orderedSections]);
+
+  const mediaListHeadings = getMediaListHeadings(citationStyle);
+
+  async function handleAddSection() {
+    if (!newSectionTitle.trim()) return;
+    await onAddSection(newSectionTitle.trim());
+    setNewSectionTitle('');
+  }
+
+  function clearPendingDebounce() {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingSaveRef.current = null;
+  }
+
+  function restoreCaret(el: HTMLTextAreaElement | null, start: number, end = start) {
+    if (!el) return;
+    window.requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(start, end);
+    });
+  }
+
+  async function applyFormat(prefix: string, suffix = '', fallback = 'text') {
+    if (!activeSection) return;
+    clearPendingDebounce();
+    const el = textareaRef.current;
+    const text = draftContent;
+    if (!el) {
+      const next = `${text}\n${prefix}${fallback}${suffix}`;
+      setDraftContent(next);
+      await onUpdateSection(activeSection.id, next, draftTitle);
+      return;
+    }
+    const start = el.selectionStart ?? text.length;
+    const end = el.selectionEnd ?? text.length;
+    const selected = text.slice(start, end) || fallback;
+    const next = text.slice(0, start) + prefix + selected + suffix + text.slice(end);
+    const caretPos = start + prefix.length + selected.length + suffix.length;
+    pushUndo(text);
+    setDraftContent(next);
+    restoreCaret(el, caretPos);
+    setSaveStatus('saving');
+    await onUpdateSection(activeSection.id, next, draftTitle);
+    setSaveStatus('saved');
+  }
+
+  async function insertImageFile(file: File) {
+    if (!activeSection) return;
+    const assetUri = await saveImageAsset(file);
+    const cleanName = file.name.replace(/\.[^.]+$/, '').replace(/[|[\]]/g, '') || 'Figure caption';
+    await applyFormat(`\n![${cleanName} | Note: Own elaboration](${assetUri})\n`, '', '');
+  }
+
+  async function handleUnlinkSource(linkId: string) {
+    if (!activeSection) return;
+    clearPendingDebounce();
+    pushUndo(draftContent);
+    await onUpdateSection(activeSection.id, draftContent, draftTitle);
+    await onUnlinkCitation(activeSection.id, linkId);
+  }
+
+  async function handleInsertCitation(match: QuickCitationMatch, replaceFrom?: number) {
+    if (!activeSection) return;
+    clearPendingDebounce();
+    const el = textareaRef.current;
+    const currentText = draftContent;
+    const insertText =
+      citationPlacement === 'narrative'
+        ? formatInlineCitationStyled(
+            match.reference,
+            citationStyle,
+            'narrative',
+            match.noteCard?.location
+          )
+        : match.citationMarker;
+
+    let nextContent = currentText;
+    let caretPos = currentText.length;
+    if (el && replaceFrom !== undefined) {
+      const end = el.selectionEnd ?? currentText.length;
+      nextContent = currentText.slice(0, replaceFrom) + insertText + currentText.slice(end);
+      caretPos = replaceFrom + insertText.length;
+    } else if (el) {
+      const start = el.selectionStart ?? currentText.length;
+      const end = el.selectionEnd ?? currentText.length;
+      const prefix = start > 0 && !/\s$/.test(currentText.slice(0, start)) ? ' ' : '';
+      nextContent =
+        currentText.slice(0, start) + prefix + insertText + currentText.slice(end);
+      caretPos = start + prefix.length + insertText.length;
+    } else {
+      nextContent = currentText ? `${currentText} ${insertText}` : insertText;
+      caretPos = nextContent.length;
+    }
+
+    pushUndo(currentText);
+    setDraftContent(nextContent);
+    setQuickOpen(false);
+    setQuickQuery('');
+    setBracketTrigger(null);
+    restoreCaret(el, caretPos);
+    setSaveStatus('saving');
+    await onUpdateSection(activeSection.id, nextContent, draftTitle);
+    await onLinkCitation(activeSection.id, match.reference.id, match.noteCard?.id);
+    setSaveStatus('saved');
+  }
+
+  function handleEditorChange(value: string, selectionStart?: number | null) {
+    if (!activeSection) return;
+    pushUndo(draftContent);
+    setDraftContent(value);
+    flushSave(activeSection.id, value, draftTitle);
+    const cursor = selectionStart ?? textareaRef.current?.selectionStart ?? value.length;
+    const beforeCursor = value.slice(0, cursor);
+    const bracketMatch = beforeCursor.match(/\[{1,2}([^\]\n[]*)$/);
+    const atMatch = beforeCursor.match(/(?:^|\s)(@[^\s\]\n[]*)$/);
+    if (bracketMatch && bracketMatch.index !== undefined) {
+      setBracketTrigger({ start: bracketMatch.index, query: bracketMatch[1] ?? '' });
+      setBracketIndex(0);
+    } else if (atMatch && atMatch[1] !== undefined) {
+      const start = beforeCursor.length - atMatch[1].length;
+      setBracketTrigger({ start, query: atMatch[1] });
+      setBracketIndex(0);
+    } else {
+      setBracketTrigger(null);
+    }
+  }
+
+  useEffect(() => {
+    setMetaTitle(project.title);
+    setMetaDescription(project.description ?? '');
+  }, [project.id, project.title, project.description]);
+
+  async function handleSaveProjectMetadata() {
+    if (!onUpdateProjectMetadata) return;
+    await onUpdateProjectMetadata(metaTitle, metaDescription);
+    setEditingMeta(false);
+  }
+
+  return (
+    <div className="stack">
+      <div className="row" style={{ justifyContent: 'space-between' }}>
+        <div>
+          <div className="row" style={{ gap: 8 }}>
+            <h2 style={{ margin: 0, fontFamily: 'var(--font-serif)' }}>{project.title}</h2>
+            {onUpdateProjectMetadata && (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                title="Edit manuscript title and description"
+                onClick={() => setEditingMeta((v) => !v)}
+              >
+                <Pencil size={13} />
+                Edit Title
+              </button>
+            )}
+          </div>
+          <span className="topbar-meta">
+            Type <span className="mono">[</span> or <span className="mono">@</span> to cite notes
+            and references inline.
+          </span>
+        </div>
+
+        <div className="row">
+          <select
+            className="select"
+            style={{ width: 125 }}
+            value={citationStyle}
+            onChange={(e) => setCitationStyle(e.target.value as CitationStyle)}
+          >
+            {CSL_STYLE_CATALOG.map((style) => (
+              <option key={style.id} value={style.id}>
+                {style.label}
+              </option>
+            ))}
+          </select>
+
+          <button
+            className={`btn btn-sm ${viewMode === 'edit' ? 'btn-primary' : ''}`}
+            onClick={() => setViewMode('edit')}
+          >
+            Write
+          </button>
+          <button
+            className={`btn btn-sm ${viewMode === 'split' ? 'btn-primary' : ''}`}
+            onClick={() => setViewMode('split')}
+          >
+            <Columns2 size={14} />
+            Split
+          </button>
+          <button
+            className={`btn btn-sm ${viewMode === 'full_document' ? 'btn-primary' : ''}`}
+            onClick={() => {
+              setQuickOpen(false);
+              setBracketTrigger(null);
+              setViewMode('full_document');
+            }}
+          >
+            <FileText size={14} />
+            Full Paper
+          </button>
+
+          {viewMode === 'full_document' && (
+            <button
+              className="btn btn-sm btn-primary"
+              onClick={() => window.print()}
+              title="Print or Save as PDF"
+            >
+              <Printer size={14} />
+              Save PDF
+            </button>
+          )}
+
+          {viewMode !== 'full_document' && (
+            <button
+              className={`btn btn-sm ${focusMode ? 'btn-primary' : ''}`}
+              onClick={() => setFocusMode((v) => !v)}
+            >
+              {focusMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+              {focusMode ? 'Exit Focus' : 'Focus'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {editingMeta && (
+        <div
+          className="card stack"
+          style={{ background: 'var(--bg-page)', borderColor: 'var(--accent)', gap: 8 }}
+        >
+          <strong style={{ fontSize: 13 }}>Edit Manuscript Title & Description</strong>
+          <input
+            className="input"
+            value={metaTitle}
+            onChange={(e) => setMetaTitle(e.target.value)}
+            placeholder="Manuscript title"
+          />
+          <textarea
+            className="textarea"
+            rows={2}
+            value={metaDescription}
+            onChange={(e) => setMetaDescription(e.target.value)}
+            placeholder="Short abstract or project description (optional)"
+          />
+          <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => {
+                setMetaTitle(project.title);
+                setMetaDescription(project.description ?? '');
+                setEditingMeta(false);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={handleSaveProjectMetadata}
+            >
+              Save
+            </button>
+          </div>
+        </div>
+      )}
+
+      {viewMode === 'full_document' ? (
+        <div
+          className="card stack printable-manuscript"
+          style={{ padding: '28px 34px', maxWidth: 860, margin: '0 auto', width: '100%' }}
+        >
+          <h1 style={{ margin: 0, fontFamily: 'var(--font-serif)', textAlign: 'center' }}>
+            {project.title}
+          </h1>
+          {project.description && (
+            <p
+              style={{
+                margin: 0,
+                color: 'var(--text-secondary)',
+                fontStyle: 'italic',
+                textAlign: 'center'
+              }}
+            >
+              {project.description}
+            </p>
+          )}
+          <hr style={{ border: 'none', borderTop: '1px solid var(--border)', width: '100%' }} />
+
+          {orderedSections.map((sec) => {
+            const sectionNumericOrder = new Map(fullDocumentNumericOrder);
+            const offsets = sectionMediaOffsets.get(sec.id) ?? { figureOffset: 0, tableOffset: 0 };
+            return (
+              <section key={sec.id} className="stack" style={{ gap: 6 }}>
+                <h2
+                  style={{
+                    margin: '8px 0 2px',
+                    fontFamily: 'var(--font-serif)',
+                    fontSize: 19,
+                    textAlign: styleMeta.centeredLevel1 ? 'center' : 'left'
+                  }}
+                >
+                  {formatSectionHeading(sec.title, sec.order, citationStyle)}
+                </h2>
+                <MarkdownLatexPreview
+                  text={resolveMediaCrossReferences(
+                    renderTextWithCitationStyle(
+                      sec.content,
+                      project.references,
+                      citationStyle,
+                      sectionNumericOrder
+                    ),
+                    mediaLists,
+                    citationStyle
+                  )}
+                  citationStyle={citationStyle}
+                  figureOffset={offsets.figureOffset}
+                  tableOffset={offsets.tableOffset}
+                  emptyText="No content drafted yet."
+                />
+              </section>
+            );
+          })}
+
+          {(mediaLists.figures.length > 0 || mediaLists.tables.length > 0) && (
+            <>
+              <hr style={{ border: 'none', borderTop: '1px solid var(--border)', width: '100%' }} />
+              <div className="grid-2" style={{ gap: 16 }}>
+                {mediaLists.figures.length > 0 && (
+                  <section className="stack" style={{ gap: 6 }}>
+                    <h2
+                      style={{
+                        margin: 0,
+                        fontFamily: 'var(--font-serif)',
+                        fontSize: 17,
+                        textAlign: styleMeta.centeredLevel1 ? 'center' : 'left'
+                      }}
+                    >
+                      {mediaListHeadings.figures} ({mediaLists.figures.length})
+                    </h2>
+                    {mediaLists.figures.map((fig) => {
+                      const fmt = formatMediaCaption(
+                        'figure',
+                        fig.number,
+                        fig.caption,
+                        fig.note,
+                        citationStyle
+                      );
+                      return (
+                        <div key={`lof-${fig.number}`} style={{ fontSize: 13, lineHeight: 1.5 }}>
+                          <span>{fmt.listEntry}</span>{' '}
+                          <span className="topbar-meta">({fig.sectionTitle})</span>
+                        </div>
+                      );
+                    })}
+                  </section>
+                )}
+
+                {mediaLists.tables.length > 0 && (
+                  <section className="stack" style={{ gap: 6 }}>
+                    <h2
+                      style={{
+                        margin: 0,
+                        fontFamily: 'var(--font-serif)',
+                        fontSize: 17,
+                        textAlign: styleMeta.centeredLevel1 ? 'center' : 'left'
+                      }}
+                    >
+                      {mediaListHeadings.tables} ({mediaLists.tables.length})
+                    </h2>
+                    {mediaLists.tables.map((tbl) => {
+                      const fmt = formatMediaCaption(
+                        'table',
+                        tbl.number,
+                        tbl.caption,
+                        tbl.note,
+                        citationStyle
+                      );
+                      return (
+                        <div key={`lot-${tbl.number}`} style={{ fontSize: 13, lineHeight: 1.5 }}>
+                          <span>{fmt.listEntry}</span>{' '}
+                          <span className="topbar-meta">({tbl.sectionTitle})</span>
+                        </div>
+                      );
+                    })}
+                  </section>
+                )}
+              </div>
+            </>
+          )}
+
+          <hr style={{ border: 'none', borderTop: '1px solid var(--border)', width: '100%' }} />
+          <section className="stack" style={{ gap: 8 }}>
+            <h2
+              style={{
+                margin: 0,
+                fontFamily: 'var(--font-serif)',
+                fontSize: 19,
+                textAlign: styleMeta.centeredLevel1 ? 'center' : 'left'
+              }}
+            >
+              {styleMeta.bibliographyHeading} ({fullDocumentRefs.length})
+            </h2>
+            {fullDocumentRefs.length > 0 ? (
+              fullDocumentRefs.map((entry, idx) => (
+                <p key={idx} style={{ margin: 0, lineHeight: 1.6 }}>
+                  {entry}
+                </p>
+              ))
+            ) : (
+              <span className="topbar-meta">No references cited across sections yet.</span>
+            )}
+          </section>
+        </div>
+      ) : (
+        <div
+          className="editor-layout"
+          style={focusMode ? { gridTemplateColumns: '1fr' } : undefined}
+        >
+          {!focusMode && (
+            <div className="card stack" style={{ gap: 8 }}>
+              <strong style={{ fontSize: 13 }}>Sections</strong>
+              <div className="stack" style={{ gap: 5 }}>
+                {orderedSections.map((sec, idx) => {
+                  const isSelected = activeSection?.id === sec.id;
+                  return (
+                    <div
+                      key={sec.id}
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'minmax(0, 1fr) auto',
+                        alignItems: 'center',
+                        columnGap: 6,
+                        padding: '6px 8px',
+                        borderRadius: 6,
+                        background: isSelected ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                        border: isSelected ? '1px solid var(--accent-border)' : '1px solid transparent'
+                      }}
+                    >
+                      <button
+                        onClick={() => setActiveSectionId(sec.id)}
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                          minWidth: 0,
+                          padding: 0,
+                          overflowWrap: 'break-word',
+                          wordBreak: 'normal',
+                          fontWeight: isSelected ? 600 : 500,
+                          color: 'var(--text-primary)'
+                        }}
+                      >
+                        {formatSectionHeading(sec.title, idx, citationStyle)}
+                      </button>
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(3, 22px)',
+                          gap: 1,
+                          justifyItems: 'center'
+                        }}
+                      >
+                        <button
+                          className="btn btn-sm btn-ghost"
+                          style={{ padding: '2px 0', width: 22, justifyContent: 'center' }}
+                          disabled={idx === 0}
+                          onClick={() => onReorderSection(sec.id, 'up')}
+                          title="Move up"
+                        >
+                          <ArrowUp size={12} />
+                        </button>
+                        <button
+                          className="btn btn-sm btn-ghost"
+                          style={{ padding: '2px 0', width: 22, justifyContent: 'center' }}
+                          disabled={idx === orderedSections.length - 1}
+                          onClick={() => onReorderSection(sec.id, 'down')}
+                          title="Move down"
+                        >
+                          <ArrowDown size={12} />
+                        </button>
+                        {onRemoveSection && orderedSections.length > 1 ? (
+                          <button
+                            className="btn btn-sm btn-ghost"
+                            style={{
+                              padding: '2px 0',
+                              width: 22,
+                              justifyContent: 'center',
+                              color: 'var(--danger)'
+                            }}
+                            onClick={() => onRemoveSection(sec.id)}
+                            title="Delete section"
+                            aria-label={`Delete ${sec.title}`}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        ) : (
+                          <span />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="row" style={{ gap: 6, marginTop: 4, flexWrap: 'nowrap' }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, minWidth: 0 }}
+                  placeholder="New section..."
+                  value={newSectionTitle}
+                  onChange={(e) => setNewSectionTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleAddSection();
+                  }}
+                />
+                <button
+                  className="btn btn-sm btn-primary"
+                  style={{ flexShrink: 0 }}
+                  aria-label="Add section"
+                  title="Add section"
+                  onClick={handleAddSection}
+                >
+                  <Plus size={14} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="card stack">
+            {activeSection ? (
+              <>
+                <div className="row" style={{ justifyContent: 'space-between' }}>
+                  <input
+                    className="input"
+                    style={{
+                      fontWeight: 600,
+                      fontFamily: 'var(--font-serif)',
+                      fontSize: 17,
+                      maxWidth: 320
+                    }}
+                    value={draftTitle}
+                    onChange={(e) => {
+                      const nextTitle = e.target.value;
+                      setDraftTitle(nextTitle);
+                      flushSave(activeSection.id, draftContent, nextTitle);
+                    }}
+                  />
+
+                  <div className="row" style={{ gap: 4 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      title="Bold"
+                      onClick={() => applyFormat('**', '**', 'bold')}
+                    >
+                      <Bold size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      title="Italic"
+                      onClick={() => applyFormat('*', '*', 'italic')}
+                    >
+                      <Italic size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      title="Subheading"
+                      onClick={() => applyFormat('\n### ', '', 'Subheading')}
+                    >
+                      <Heading3 size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      title="Bullet list"
+                      onClick={() => applyFormat('\n- ', '', 'List item')}
+                    >
+                      <List size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      title="Block quote"
+                      onClick={() => applyFormat('\n> ', '', 'Direct block quote')}
+                    >
+                      <Quote size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost mono"
+                      style={{ fontSize: 11.5 }}
+                      title="Inline LaTeX math ($...$)"
+                      onClick={() => applyFormat('$', '$', 'E = mc^2')}
+                    >
+                      $x$
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost mono"
+                      style={{ fontSize: 11.5 }}
+                      title="Display LaTeX equation ($$...$$)"
+                      onClick={() => applyFormat('\n$$\n', '\n$$\n', '\\sum_{i=1}^{n} x_i')}
+                    >
+                      $$
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      title="Insert Markdown Table with Caption & Note"
+                      onClick={() =>
+                        applyFormat(
+                          '\nTable: Summary of results | Note: Source or explanatory note.\n| Column 1 | Column 2 | Column 3 |\n| :--- | :---: | ---: |\n| ',
+                          ' | Value | 0.95 |\n',
+                          'Item'
+                        )
+                      }
+                    >
+                      <Table2 size={13} />
+                    </button>
+                    <label
+                      className="btn btn-sm btn-ghost"
+                      style={{ cursor: 'pointer' }}
+                      title="Insert Figure (choose image, or drag/paste into editor)"
+                    >
+                      <ImageIcon size={13} />
+                      <input
+                        type="file"
+                        accept="image/*"
+                        style={{ display: 'none' }}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          void insertImageFile(file);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      title="Undo (Cmd/Ctrl+Z)"
+                      disabled={undoStackRef.current.length === 0}
+                      onClick={handleUndo}
+                    >
+                      <Undo2 size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      title="Find & Replace (Cmd/Ctrl+F)"
+                      onClick={() => setFindOpen((v) => !v)}
+                    >
+                      <Search size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost mono"
+                      style={{ fontSize: 11.5 }}
+                      title="Insert Footnote ([^1])"
+                      onClick={() => {
+                        const nextNum = (draftContent.match(/\[\^\d+\]/g)?.length ?? 0) + 1;
+                        void applyFormat(
+                          `[^${nextNum}]`,
+                          `\n\n[^${nextNum}]: Footnote explanation.`,
+                          ''
+                        );
+                      }}
+                    >
+                      [^1]
+                    </button>
+                    <button
+                      className="btn btn-primary btn-sm"
+                      onClick={() => setQuickOpen((v) => !v)}
+                    >
+                      <BookMarked size={14} />
+                      Cite
+                    </button>
+                  </div>
+                </div>
+
+                {findOpen && (
+                  <div
+                    className="card row"
+                    style={{ background: 'var(--bg-page)', padding: '8px 10px', gap: 6 }}
+                  >
+                    <input
+                      className="input"
+                      style={{ flex: 1, minWidth: 140 }}
+                      placeholder="Find in section..."
+                      value={findQuery}
+                      onChange={(e) => setFindQuery(e.target.value)}
+                    />
+                    <input
+                      className="input"
+                      style={{ flex: 1, minWidth: 140 }}
+                      placeholder="Replace with..."
+                      value={replaceQuery}
+                      onChange={(e) => setReplaceQuery(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={!findQuery}
+                      onClick={() => {
+                        if (!activeSection || !findQuery) return;
+                        const idx = draftContent.indexOf(findQuery);
+                        if (idx === -1) return;
+                        pushUndo(draftContent);
+                        const next =
+                          draftContent.slice(0, idx) +
+                          replaceQuery +
+                          draftContent.slice(idx + findQuery.length);
+                        setDraftContent(next);
+                        flushSave(activeSection.id, next, draftTitle);
+                      }}
+                    >
+                      Replace
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      disabled={!findQuery}
+                      onClick={() => {
+                        if (!activeSection || !findQuery) return;
+                        pushUndo(draftContent);
+                        const next = draftContent.split(findQuery).join(replaceQuery);
+                        setDraftContent(next);
+                        flushSave(activeSection.id, next, draftTitle);
+                      }}
+                    >
+                      Replace All
+                    </button>
+                  </div>
+                )}
+
+                {quickOpen && (
+                  <div
+                    className="card stack"
+                    style={{ background: 'var(--bg-page)', borderColor: 'var(--accent)' }}
+                  >
+                    <div className="row" style={{ justifyContent: 'space-between' }}>
+                      <div style={{ position: 'relative', flex: 1 }}>
+                        <Search
+                          size={14}
+                          style={{
+                            position: 'absolute',
+                            left: 10,
+                            top: 10,
+                            color: 'var(--text-muted)'
+                          }}
+                        />
+                        <input
+                          className="input"
+                          style={{ paddingLeft: 30 }}
+                          autoFocus
+                          placeholder="Search notes, concepts, authors, or titles..."
+                          value={quickQuery}
+                          onChange={(e) => setQuickQuery(e.target.value)}
+                        />
+                      </div>
+                      <select
+                        className="select"
+                        style={{ width: 'auto', minWidth: 175 }}
+                        value={citationPlacement}
+                        onChange={(e) => setCitationPlacement(e.target.value as CitationPlacement)}
+                      >
+                        <option value="parenthetical">Parenthetical [@key]</option>
+                        <option value="narrative">Narrative (Author, yr)</option>
+                      </select>
+                    </div>
+                    <div className="stack" style={{ maxHeight: 200, overflowY: 'auto', gap: 6 }}>
+                      {quickMatches.map((m, idx) => (
+                        <button
+                          key={`${m.reference.id}_${m.noteCard?.id ?? 'ref'}_${idx}`}
+                          onClick={() => handleInsertCitation(m)}
+                          className="card"
+                          style={{
+                            textAlign: 'left',
+                            cursor: 'pointer',
+                            padding: 9,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 4
+                          }}
+                        >
+                          <div className="row" style={{ justifyContent: 'space-between' }}>
+                            <span className="badge badge-accent">
+                              {m.kind === 'note_card' ? 'Note' : 'Reference'}
+                            </span>
+                            <span className="mono">{m.citationMarker}</span>
+                          </div>
+                          <span style={{ fontSize: 13 }}>{m.preview}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div
+                  className={viewMode === 'split' ? 'grid-2' : ''}
+                  style={{ alignItems: 'stretch' }}
+                >
+                  <div
+                    style={{ position: 'relative' }}
+                    onDragEnter={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setIsDraggingImage(true);
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (e.dataTransfer) {
+                        e.dataTransfer.dropEffect = 'copy';
+                      }
+                      setIsDraggingImage(true);
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setIsDraggingImage(false);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setIsDraggingImage(false);
+                      const files = Array.from(e.dataTransfer?.files ?? []).filter(
+                        (f) =>
+                          f.type.startsWith('image/') ||
+                          /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(f.name)
+                      );
+                      if (files.length === 0) return;
+                      for (const file of files) {
+                        void insertImageFile(file);
+                      }
+                    }}
+                  >
+                    {isDraggingImage && (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          inset: 0,
+                          zIndex: 15,
+                          background: 'var(--accent-soft)',
+                          border: '2px dashed var(--accent)',
+                          borderRadius: 'var(--radius-sm)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          fontWeight: 600,
+                          color: 'var(--accent-hover)',
+                          pointerEvents: 'none'
+                        }}
+                      >
+                        Drop image here to insert Figure
+                      </div>
+                    )}
+                    <textarea
+                      ref={textareaRef}
+                      className="textarea"
+                      style={{
+                        minHeight: 340,
+                        height: 'calc(100vh - 340px)',
+                        lineHeight: 1.75,
+                        padding: 16,
+                        fontSize: editorFontSize
+                      }}
+                      placeholder="Write in Markdown + LaTeX ($...$). Type [ or @ to cite, or paste/drop images..."
+                      value={draftContent}
+                      onChange={(e) => handleEditorChange(e.target.value, e.target.selectionStart)}
+                      onPaste={(e) => {
+                        const items = Array.from(e.clipboardData?.items ?? []);
+                        const imgItem = items.find((it) => it.type.startsWith('image/'));
+                        const file =
+                          imgItem?.getAsFile() ??
+                          Array.from(e.clipboardData?.files ?? []).find((f) =>
+                            f.type.startsWith('image/')
+                          );
+                        if (file) {
+                          e.preventDefault();
+                          void insertImageFile(file);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+                          e.preventDefault();
+                          if (e.shiftKey) handleRedo();
+                          else handleUndo();
+                          return;
+                        }
+                        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+                          e.preventDefault();
+                          setFindOpen((v) => !v);
+                          return;
+                        }
+                        if (!bracketTrigger || bracketMatches.length === 0) return;
+                        if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          setBracketIndex((i) => (i + 1) % bracketMatches.length);
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          setBracketIndex(
+                            (i) => (i - 1 + bracketMatches.length) % bracketMatches.length
+                          );
+                        } else if (e.key === 'Enter' || e.key === 'Tab') {
+                          const chosen = bracketMatches[bracketIndex];
+                          if (chosen) {
+                            e.preventDefault();
+                            handleInsertCitation(chosen, bracketTrigger.start);
+                          }
+                        } else if (e.key === 'Escape') {
+                          setBracketTrigger(null);
+                        }
+                      }}
+                    />
+
+                    {bracketTrigger && (
+                      <div
+                        className="card stack"
+                        style={{
+                          position: 'absolute',
+                          left: 12,
+                          right: 12,
+                          bottom: 12,
+                          maxHeight: 230,
+                          overflowY: 'auto',
+                          gap: 4,
+                          zIndex: 20,
+                          borderColor: 'var(--accent)',
+                          boxShadow: '0 12px 30px rgba(0,0,0,0.22)'
+                        }}
+                      >
+                        <div className="row" style={{ justifyContent: 'space-between' }}>
+                          <span className="topbar-meta">
+                            Suggestions for{' '}
+                            <span className="mono">{bracketTrigger.query || '['}</span> (↑↓ Enter)
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={() => setBracketTrigger(null)}
+                          >
+                            Esc
+                          </button>
+                        </div>
+                        {bracketMatches.map((m, idx) => (
+                          <button
+                            key={`${m.reference.id}_${m.noteCard?.id ?? 'ref'}_b_${idx}`}
+                            type="button"
+                            onClick={() => handleInsertCitation(m, bracketTrigger.start)}
+                            style={{
+                              textAlign: 'left',
+                              padding: '8px 10px',
+                              borderRadius: 6,
+                              border: '1px solid var(--border)',
+                              background:
+                                idx === bracketIndex ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                              color: 'var(--text-primary)',
+                              cursor: 'pointer',
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              gap: 10
+                            }}
+                          >
+                            <span style={{ fontSize: 13 }}>
+                              <strong>{m.kind === 'note_card' ? 'Note:' : 'Ref:'}</strong>{' '}
+                              {m.preview.slice(0, 80)}
+                              {m.preview.length > 80 ? '…' : ''}
+                            </span>
+                            <span className="mono">{m.citationMarker}</span>
+                          </button>
+                        ))}
+                        {bracketMatches.length === 0 && (
+                          <span className="topbar-meta">No matching notes or references.</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {viewMode === 'split' && (
+                    <div
+                      className="card stack"
+                      style={{
+                        minHeight: 'calc(100vh - 300px)',
+                        background: 'var(--bg-page)',
+                        padding: 18,
+                        overflowY: 'auto'
+                      }}
+                    >
+                      <strong style={{ fontSize: 13, color: 'var(--accent-hover)' }}>
+                        Live Preview ({citationStyle.toUpperCase()})
+                      </strong>
+                      <MarkdownLatexPreview
+                        text={resolveMediaCrossReferences(
+                          renderTextWithCitationStyle(
+                            draftContent,
+                            project.references,
+                            citationStyle
+                          ),
+                          mediaLists,
+                          citationStyle
+                        )}
+                        citationStyle={citationStyle}
+                        emptyText="Empty section."
+                      />
+
+                      <hr
+                        style={{ border: 'none', borderTop: '1px solid var(--border)', width: '100%' }}
+                      />
+                      <strong style={{ fontSize: 13 }}>
+                        Section {styleMeta.bibliographyHeading} ({activeSectionRefs.length})
+                      </strong>
+                      <span className="topbar-meta" style={{ fontSize: 11.5 }}>
+                        Preview of this section only; full bibliography appears in Full Paper &amp; Export.
+                      </span>
+                      {activeSectionRefs.length > 0 ? (
+                        activeSectionRefs.map((entry, idx) => (
+                          <span key={idx} style={{ fontSize: 12.5, lineHeight: 1.55 }}>
+                            {entry}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="topbar-meta">No citations in this section.</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {viewMode === 'edit' && activeSectionRefs.length > 0 && (
+                  <div className="card stack" style={{ gap: 5, background: 'var(--bg-page)', padding: 12 }}>
+                    <strong style={{ fontSize: 12 }}>
+                      Section References ({citationStyle.toUpperCase()})
+                    </strong>
+                    {activeSectionRefs.map((entry, idx) => (
+                      <span key={idx} style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                        {entry}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="row" style={{ justifyContent: 'space-between' }}>
+                  {showWordCount ? (
+                    <div className="row" style={{ gap: 10 }}>
+                      <span className="topbar-meta">
+                        {wordCount} words{activeSection.wordTarget ? ` / ${activeSection.wordTarget}` : ''} • Total: {totalProjectWords} words • {draftContent.length} chars
+                      </span>
+                      {onUpdateSectionWordTarget && (
+                        <input
+                          type="number"
+                          min={0}
+                          step={50}
+                          className="input"
+                          style={{ width: 92, padding: '2px 6px', fontSize: 11.5 }}
+                          placeholder="Goal..."
+                          title="Section word target"
+                          value={activeSection.wordTarget ?? ''}
+                          onChange={(e) => {
+                            const val = Number.parseInt(e.target.value, 10);
+                            void onUpdateSectionWordTarget(
+                              activeSection.id,
+                              Number.isFinite(val) && val > 0 ? val : undefined
+                            );
+                          }}
+                        />
+                      )}
+                      <span
+                        className="badge"
+                        style={{
+                          fontSize: 11,
+                          background: saveStatus === 'saving' ? 'var(--warning-soft)' : 'var(--success-soft)',
+                          color: saveStatus === 'saving' ? 'var(--warning)' : 'var(--success)'
+                        }}
+                      >
+                        {saveStatus === 'saving' ? 'Saving...' : 'Saved'}
+                      </span>
+                    </div>
+                  ) : (
+                    <span className="topbar-meta">
+                      {saveStatus === 'saving' ? 'Saving...' : 'Saved'}
+                    </span>
+                  )}
+                  <div className="row" style={{ gap: 6 }}>
+                    <button
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => onSaveRevision(activeSection.id)}
+                    >
+                      <History size={13} />
+                      Save Snapshot
+                    </button>
+                    {(activeSection.revisions?.length ?? 0) > 0 && (
+                      <button
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => setShowHistory((v) => !v)}
+                      >
+                        History ({activeSection.revisions?.length ?? 0})
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {showHistory && (activeSection.revisions?.length ?? 0) > 0 && (
+                  <div className="card stack" style={{ gap: 6, background: 'var(--bg-page)' }}>
+                    {(activeSection.revisions ?? []).slice(0, 5).map((rev) => (
+                      <div key={rev.id} className="row" style={{ justifyContent: 'space-between' }}>
+                        <span className="topbar-meta">
+                          {new Date(rev.savedAt).toLocaleTimeString('en-US')}
+                        </span>
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => onRestoreRevision(activeSection.id, rev.id)}
+                        >
+                          Restore
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : (
+              <span className="topbar-meta">Create a section to start writing.</span>
+            )}
+          </div>
+
+          {!focusMode && (
+            <div className="stack">
+              <div className="card stack" style={{ gap: 8 }}>
+                <strong style={{ fontSize: 13 }}>
+                  Linked Sources ({activeSection?.links.length ?? 0})
+                </strong>
+                {activeSection && activeSection.links.length > 0 ? (
+                  activeSection.links.map((link) => {
+                    const ref = refById.get(link.referenceId);
+                    const card = link.noteCardId ? cardById.get(link.noteCardId) : undefined;
+                    return (
+                      <div
+                        key={link.id}
+                        style={{
+                          padding: 9,
+                          borderRadius: 8,
+                          background: 'var(--bg-subtle)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 4
+                        }}
+                      >
+                        <div className="row" style={{ justifyContent: 'space-between' }}>
+                          <span className="mono">@{ref?.citeKey ?? 'source'}</span>
+                          <button
+                            className="btn btn-sm btn-ghost"
+                            style={{ padding: '2px 5px' }}
+                            title="Unlink source and remove its citation markers from this section"
+                            onClick={() => void handleUnlinkSource(link.id)}
+                          >
+                            <Unlink size={12} />
+                          </button>
+                        </div>
+                        <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                          {card
+                            ? `${card.content.slice(0, 95)}${card.content.length > 95 ? '…' : ''}`
+                            : ref?.title}
+                        </span>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <span className="topbar-meta">
+                    No linked notes yet. Type <span className="mono">[</span> or{' '}
+                    <span className="mono">@</span> in the editor to cite.
+                  </span>
+                )}
+              </div>
+
+              {coherenceFindings.length > 0 && (
+                <div className="card stack" style={{ gap: 6 }}>
+                  <strong style={{ fontSize: 13 }}>Writing Checks</strong>
+                  {coherenceFindings.map((f, idx) => (
+                    <div
+                      key={idx}
+                      className={`alert ${f.severity === 'warning' ? 'alert-warning' : ''}`}
+                      style={{ padding: 8, fontSize: 12 }}
+                    >
+                      {f.message}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
