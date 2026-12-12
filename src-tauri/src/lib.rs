@@ -6,12 +6,42 @@ use std::process::Command;
 use std::time::Duration;
 use tauri::Manager;
 
+fn workspace_root_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
+    let config_file = base.join("workspace_path.txt");
+    let root = if let Ok(custom) = fs::read_to_string(&config_file) {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            PathBuf::from(trimmed)
+        } else {
+            base.join("workspace")
+        }
+    } else {
+        base.join("workspace")
+    };
+    Ok(root)
+}
+
 fn workspace_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let base = app
         .path()
         .app_data_dir()
         .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
-    let dir = base.join("workspace");
+    let root = workspace_root_dir(app)?;
+    let active_file = base.join("active_project.txt");
+    let dir = if let Ok(proj) = fs::read_to_string(&active_file) {
+        let slug = sanitize_slug(proj.trim());
+        if !slug.is_empty() {
+            root.join(slug)
+        } else {
+            root
+        }
+    } else {
+        root
+    };
     for sub in ["library", "library/pdfs", "notes", "editor"] {
         fs::create_dir_all(dir.join(sub))
             .map_err(|e| format!("Failed to create workspace folder {sub}: {e}"))?;
@@ -421,6 +451,80 @@ fn open_workspace_folder(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| format!("Failed to open folder: {e}"))
 }
 
+#[tauri::command]
+fn pick_workspace_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    let output = Command::new("osascript")
+        .args([
+            "-e",
+            "POSIX path of (choose folder with prompt \"Select Trama Workspace Folder\")",
+        ])
+        .output()
+        .map_err(|e| format!("Failed to open folder picker: {e}"))?;
+
+    #[cfg(target_os = "windows")]
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.Description = 'Select Trama Workspace Folder'; if ($f.ShowDialog() -eq 'OK') { $f.SelectedPath }",
+        ])
+        .output()
+        .map_err(|e| format!("Failed to open folder picker: {e}"))?;
+
+    #[cfg(target_os = "linux")]
+    let output = Command::new("zenity")
+        .args([
+            "--file-selection",
+            "--directory",
+            "--title=Select Trama Workspace Folder",
+        ])
+        .output()
+        .map_err(|e| format!("Failed to open folder picker: {e}"))?;
+
+    if !output.status.success() {
+        // User cancelled the dialog
+        return Ok(None);
+    }
+
+    let selected = String::from_utf8_lossy(&output.stdout).trim().trim_end_matches(['/', '\\']).to_string();
+    if selected.is_empty() {
+        return Ok(None);
+    }
+
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
+    fs::create_dir_all(&base)
+        .map_err(|e| format!("Failed to create app data dir: {e}"))?;
+    fs::write(base.join("workspace_path.txt"), &selected)
+        .map_err(|e| format!("Failed to save workspace path: {e}"))?;
+
+    let ws = workspace_dir(&app)?;
+    Ok(Some(ws.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
+fn set_active_project_folder(app: tauri::AppHandle, project_name: String) -> Result<String, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
+    fs::create_dir_all(&base)
+        .map_err(|e| format!("Failed to create app data dir: {e}"))?;
+    let slug = sanitize_slug(&project_name);
+    let effective = if slug.is_empty() {
+        "default-project".to_string()
+    } else {
+        slug
+    };
+    fs::write(base.join("active_project.txt"), &effective)
+        .map_err(|e| format!("Failed to save active project folder: {e}"))?;
+    let ws = workspace_dir(&app)?;
+    Ok(ws.to_string_lossy().to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -437,7 +541,9 @@ pub fn run() {
             compile_latex_to_pdf,
             http_get_text,
             get_workspace_path,
-            open_workspace_folder
+            open_workspace_folder,
+            pick_workspace_folder,
+            set_active_project_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running Trama desktop application");

@@ -45,6 +45,18 @@ export async function openDesktopWorkspaceFolder(): Promise<void> {
   await tauri.invoke<void>('open_workspace_folder');
 }
 
+export async function pickDesktopWorkspaceFolder(): Promise<string | null> {
+  const tauri = getTauriInternals();
+  if (!tauri) return null;
+  return tauri.invoke<string | null>('pick_workspace_folder');
+}
+
+export async function setDesktopActiveProject(projectName: string): Promise<void> {
+  const tauri = getTauriInternals();
+  if (!tauri) return;
+  await tauri.invoke<string>('set_active_project_folder', { projectName });
+}
+
 export async function desktopAwareFetch(
   input: RequestInfo | URL,
   init?: RequestInit

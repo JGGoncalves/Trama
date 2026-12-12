@@ -4,7 +4,8 @@ import { TramaLogo } from './TramaLogo';
 import {
   getDesktopWorkspacePath,
   isTauriDesktop,
-  openDesktopWorkspaceFolder
+  openDesktopWorkspaceFolder,
+  pickDesktopWorkspaceFolder
 } from '../../data/adapters/desktopBridge';
 import type { ProjectTemplateKind } from '../../domain/entities/types';
 
@@ -112,14 +113,26 @@ export function OnboardingModal({
                 </div>
               )}
             </div>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => openDesktopWorkspaceFolder()}
-            >
-              <FolderOpen size={14} />
-              Open
-            </button>
+            <div className="row" style={{ gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={async () => {
+                  const chosen = await pickDesktopWorkspaceFolder();
+                  if (chosen) setWorkspacePath(chosen);
+                }}
+              >
+                Change
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => openDesktopWorkspaceFolder()}
+              >
+                <FolderOpen size={14} />
+                Open
+              </button>
+            </div>
           </div>
         )}
 

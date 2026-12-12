@@ -97,6 +97,8 @@ export function App() {
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [newProjectTitle, setNewProjectTitle] = useState('');
   const [newProjectTemplate, setNewProjectTemplate] = useState<ProjectTemplateKind>('imrad');
+  const [newProjectError, setNewProjectError] = useState('');
+  const [projectToDelete, setProjectToDelete] = useState<{ id: string; title: string } | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(() => {
     if (typeof window !== 'undefined' && window.localStorage) {
       return window.localStorage.getItem('trama:onboarded:v1') !== 'true';
@@ -337,7 +339,10 @@ export function App() {
                 style={{ flexShrink: 0, color: 'var(--danger)' }}
                 title="Delete current project"
                 aria-label="Delete current project"
-                onClick={() => void deleteWorkspace(project.id)}
+                onClick={() => {
+                  if (workspaces.length <= 1) return;
+                  setProjectToDelete({ id: project.id, title: project.title });
+                }}
               >
                 <Trash2 size={13} />
               </button>
@@ -595,16 +600,32 @@ export function App() {
                 <option value="projeto_pesquisa">Research Proposal</option>
               </select>
             </div>
+            {newProjectError && (
+              <div style={{ color: 'var(--danger)', fontSize: 12.5 }}>{newProjectError}</div>
+            )}
             <div className="row" style={{ justifyContent: 'flex-end' }}>
-              <button className="btn" onClick={() => setNewProjectOpen(false)}>
+              <button
+                className="btn"
+                onClick={() => {
+                  setNewProjectError('');
+                  setNewProjectOpen(false);
+                }}
+              >
                 Cancel
               </button>
               <button
                 className="btn btn-primary"
                 onClick={async () => {
-                  await createWorkspace(newProjectTitle || 'New Project', newProjectTemplate);
-                  setNewProjectTitle('');
-                  setNewProjectOpen(false);
+                  try {
+                    setNewProjectError('');
+                    await createWorkspace(newProjectTitle || 'New Project', newProjectTemplate);
+                    setNewProjectTitle('');
+                    setNewProjectOpen(false);
+                  } catch (err) {
+                    setNewProjectError(
+                      err instanceof Error ? err.message : 'Could not create project.'
+                    );
+                  }
                 }}
               >
                 Create
@@ -639,6 +660,37 @@ export function App() {
           onOpenObsidianImport={() => setActiveTab('notes')}
           onClose={closeOnboarding}
         />
+      )}
+
+      {projectToDelete && (
+        <div className="modal-backdrop" onClick={() => setProjectToDelete(null)}>
+          <div
+            className="modal-card stack"
+            style={{ maxWidth: 420 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 style={{ margin: 0 }}>Delete Research Project</h3>
+            <p className="muted" style={{ margin: 0 }}>
+              Are you sure you want to delete <strong>{projectToDelete.title}</strong>? This action
+              cannot be undone.
+            </p>
+            <div className="row" style={{ justifyContent: 'flex-end' }}>
+              <button className="btn" onClick={() => setProjectToDelete(null)}>
+                Cancel
+              </button>
+              <button
+                className="btn btn-danger"
+                onClick={async () => {
+                  const targetId = projectToDelete.id;
+                  setProjectToDelete(null);
+                  await deleteWorkspace(targetId);
+                }}
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

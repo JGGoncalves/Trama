@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { setDesktopActiveProject } from '../../data/adapters/desktopBridge';
 import {
   createProjectFromTemplate,
   type CreateNoteCardInput,
@@ -54,7 +55,31 @@ export function useProjectStore() {
 
   useEffect(() => {
     let active = true;
-    repository.loadOrSeed().then((loaded) => {
+    repository.loadOrSeed().then(async (loaded) => {
+      if (!active) return;
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const rawIndex = window.localStorage.getItem('trama.workspaces.index.v1');
+        const savedList: Array<{ id: string; title: string }> = rawIndex
+          ? (JSON.parse(rawIndex) as Array<{ id: string; title: string }>)
+          : [];
+        if (
+          savedList.length > 0 &&
+          loaded.id === 'proj_trama_seed' &&
+          !savedList.some((w) => w.id === 'proj_trama_seed')
+        ) {
+          const firstRaw = window.localStorage.getItem(`trama.workspace.${savedList[0]!.id}`);
+          if (firstRaw) {
+            await setDesktopActiveProject(savedList[0]!.title);
+            const restored = await repository.importJsonBackup(firstRaw);
+            if (active) {
+              commitProject(restored);
+              syncWorkspaceIndex(restored);
+              setLoading(false);
+            }
+            return;
+          }
+        }
+      }
       if (active) {
         commitProject(loaded);
         syncWorkspaceIndex(loaded);
@@ -351,14 +376,28 @@ export function useProjectStore() {
     [project, repository]
   );
 
+  useEffect(() => {
+    if (project?.title) {
+      void setDesktopActiveProject(project.title);
+    }
+  }, [project?.id, project?.title]);
+
   const createWorkspace = useCallback(
     async (title: string, template: ProjectTemplateKind) => {
-      const fresh = createProjectFromTemplate(title, template);
+      const trimmed = title.trim() || 'New Project';
+      const duplicate = workspaces.some(
+        (w) => w.title.trim().toLowerCase() === trimmed.toLowerCase()
+      );
+      if (duplicate) {
+        throw new Error(`A research project named "${trimmed}" already exists.`);
+      }
+      await setDesktopActiveProject(trimmed);
+      const fresh = createProjectFromTemplate(trimmed, template);
       const saved = await repository.save(fresh);
       setProject(saved);
       syncWorkspaceIndex(saved);
     },
-    [repository, syncWorkspaceIndex]
+    [repository, syncWorkspaceIndex, workspaces]
   );
 
   const switchWorkspace = useCallback(
@@ -366,6 +405,14 @@ export function useProjectStore() {
       if (typeof window === 'undefined' || !window.localStorage) return;
       const raw = window.localStorage.getItem(`trama.workspace.${projectId}`);
       if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw) as { title?: string };
+        if (parsed.title) {
+          await setDesktopActiveProject(parsed.title);
+        }
+      } catch {
+        // ignore parse error; importJsonBackup will handle validation
+      }
       const loaded = await repository.importJsonBackup(raw);
       setProject(loaded);
       syncWorkspaceIndex(loaded);
