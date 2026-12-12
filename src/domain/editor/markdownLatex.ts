@@ -369,7 +369,7 @@ export function parseMarkdownLatexBlocks(
       continue;
     }
 
-    if (/^---pagebreak---$/i.test(trimmed)) {
+    if (/^(?:---pagebreak---|#pagebreak\(\))$/i.test(trimmed)) {
       blocks.push({ type: 'page_break' });
       i += 1;
       continue;
@@ -421,8 +421,8 @@ export function parseMarkdownLatexBlocks(
       continue;
     }
 
-    // Headings # .. ####
-    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+    // Headings # .. ##### or Typst = .. =====
+    const headingMatch = /^(#{1,5}|={1,5})\s+(.+)$/.exec(trimmed);
     if (headingMatch) {
       const level = Math.min(4, headingMatch[1]!.length) as 1 | 2 | 3 | 4;
       blocks.push({ type: 'heading', level, tokens: parseInlineTokens(headingMatch[2]!.trim()) });
@@ -663,7 +663,7 @@ export function markdownLatexToLaTeX(input: string): string {
       continue;
     }
 
-    if (/^---pagebreak---$/i.test(trimmed)) {
+    if (/^(?:---pagebreak---|#pagebreak\(\))$/i.test(trimmed)) {
       out.push('\\newpage');
       i += 1;
       continue;
@@ -691,7 +691,7 @@ export function markdownLatexToLaTeX(input: string): string {
       continue;
     }
 
-    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+    const headingMatch = /^(#{1,5}|={1,5})\s+(.+)$/.exec(trimmed);
     if (headingMatch) {
       const level = headingMatch[1]!.length;
       const cmd = level <= 3 ? 'subsection' : 'subsubsection';

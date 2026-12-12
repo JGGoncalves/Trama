@@ -4,9 +4,9 @@ import {
   ArrowUp,
   Bold,
   BookMarked,
+  ChevronDown,
   Columns2,
   FileText,
-  Heading3,
   History,
   Image as ImageIcon,
   Italic,
@@ -24,10 +24,14 @@ import {
   Unlink
 } from 'lucide-react';
 import { saveImageAsset } from '../../data/adapters/imageStorage';
-import { printDesktopOrWebWindow } from '../../data/adapters/desktopBridge';
+import {
+  formatDesktopBibliographyHayagriva,
+  isTauriDesktop,
+  printDesktopOrWebWindow
+} from '../../data/adapters/desktopBridge';
+import { exportReferencesToBibTeX } from '../../domain/export/exporters';
 import { checkSectionCoherence } from '../../domain/assistant/coherenceChecker';
 import {
-  CSL_STYLE_CATALOG,
   buildDocumentNumericOrder,
   extractCitedReferencesFromTexts,
   formatBibliographyList,
@@ -46,6 +50,11 @@ import {
   resolveMediaCrossReferences
 } from '../../domain/editor/markdownLatex';
 import { MarkdownLatexPreview } from './MarkdownLatexPreview';
+import {
+  TYPST_NATIVE_BIB_STYLES,
+  getLayoutDefaultsForTypstStyle,
+  mapTypstBibStyleToCitationStyle
+} from '../../domain/export/exporters';
 import {
   createId,
   type AuthorEntry,
@@ -119,7 +128,23 @@ export function SectionEditorView({
   const [newSectionTitle, setNewSectionTitle] = useState('');
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickQuery, setQuickQuery] = useState('');
-  const [citationStyle, setCitationStyle] = useState<CitationStyle>(defaultCitationStyle);
+  const [citeIncludeText, setCiteIncludeText] = useState<'ref_only' | 'with_quote'>('ref_only');
+  const [headingMenuOpen, setHeadingMenuOpen] = useState(false);
+  const headingMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!headingMenuOpen) return;
+    function handleOutsideClick(e: MouseEvent) {
+      if (headingMenuRef.current && !headingMenuRef.current.contains(e.target as Node)) {
+        setHeadingMenuOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [headingMenuOpen]);
+  const [citationStyle, setCitationStyle] = useState<CitationStyle>(() =>
+    mapTypstBibStyleToCitationStyle(project.documentConfig?.typstBibStyle, defaultCitationStyle)
+  );
   const styleMeta = getCslStyleMeta(citationStyle);
   const [editingMeta, setEditingMeta] = useState(false);
   const [metaTitle, setMetaTitle] = useState(project.title);
@@ -139,7 +164,9 @@ export function SectionEditorView({
     useState<CitationPlacement>(defaultCitationPlacement);
   const [viewMode, setViewMode] = useState<EditorViewMode>(defaultViewMode);
   useEffect(() => {
-    setCitationStyle(defaultCitationStyle);
+    setCitationStyle(
+      mapTypstBibStyleToCitationStyle(project.documentConfig?.typstBibStyle, defaultCitationStyle)
+    );
   }, [defaultCitationStyle]);
 
   useEffect(() => {
@@ -330,12 +357,56 @@ export function SectionEditorView({
     return buildDocumentNumericOrder(allTexts, project.references, allLinkedIds);
   }, [orderedSections, project.references]);
 
-  const fullDocumentRefs = useMemo(() => {
+  const fullDocumentRefsFallback = useMemo(() => {
     const allTexts = orderedSections.map((s) => s.content);
     const allLinkedIds = orderedSections.flatMap((s) => s.links.map((l) => l.referenceId));
     const cited = extractCitedReferencesFromTexts(allTexts, project.references, allLinkedIds);
     return formatBibliographyList(cited, citationStyle, fullDocumentNumericOrder);
   }, [orderedSections, project.references, citationStyle, fullDocumentNumericOrder]);
+
+  const [hayagrivaFullRefs, setHayagrivaFullRefs] = useState<string[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!isTauriDesktop() || project.references.length === 0) {
+      setHayagrivaFullRefs(null);
+      return;
+    }
+    const allTexts = orderedSections.map((s) => s.content);
+    const allLinkedIds = orderedSections.flatMap((s) => s.links.map((l) => l.referenceId));
+    const cited = extractCitedReferencesFromTexts(allTexts, project.references, allLinkedIds);
+    const citeKeys = (cited.length > 0 ? cited : project.references).map((r) => r.citeKey);
+    const bib = exportReferencesToBibTeX(project.references);
+    const styleId = docConfig.typstBibStyle || citationStyle;
+    const locale =
+      docConfig.language === 'portuguese'
+        ? 'pt-BR'
+        : docConfig.language === 'spanish'
+          ? 'es-ES'
+          : 'en-US';
+    formatDesktopBibliographyHayagriva(bib, styleId, citeKeys, locale)
+      .then((res) => {
+        if (!cancelled && res?.ok && res.bibliography.length > 0) {
+          setHayagrivaFullRefs(res.bibliography);
+        } else if (!cancelled) {
+          setHayagrivaFullRefs(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setHayagrivaFullRefs(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    orderedSections,
+    project.references,
+    docConfig.typstBibStyle,
+    docConfig.language,
+    citationStyle
+  ]);
+
+  const fullDocumentRefs = hayagrivaFullRefs ?? fullDocumentRefsFallback;
 
   const mediaLists = useMemo(
     () => extractMediaListsFromSections(orderedSections),
@@ -425,7 +496,7 @@ export function SectionEditorView({
     clearPendingDebounce();
     const el = textareaRef.current;
     const currentText = draftContent;
-    const insertText =
+    const citeToken =
       citationPlacement === 'narrative'
         ? formatInlineCitationStyled(
             match.reference,
@@ -434,6 +505,16 @@ export function SectionEditorView({
             match.noteCard?.location
           )
         : match.citationMarker;
+    const noteBody = (match.noteCard?.sourceQuote || match.noteCard?.content || '').trim();
+    let insertText = citeToken;
+    if (citeIncludeText === 'with_quote' && noteBody && replaceFrom === undefined) {
+      const wordCount = noteBody.split(/\s+/).filter(Boolean).length;
+      if (citationPlacement === 'narrative') {
+        insertText = wordCount >= 40 ? `${citeToken}:\n\n> ${noteBody}\n` : `${citeToken}: "${noteBody}"`;
+      } else {
+        insertText = wordCount >= 40 ? `\n\n> ${noteBody} ${citeToken}\n\n` : `"${noteBody}" ${citeToken}`;
+      }
+    }
 
     let nextContent = currentText;
     let caretPos = currentText.length;
@@ -522,7 +603,6 @@ export function SectionEditorView({
               >
                 <Pencil size={13} />
                 Document Setup
-                Edit Title
               </button>
             )}
           </div>
@@ -535,13 +615,28 @@ export function SectionEditorView({
         <div className="row">
           <select
             className="select"
-            style={{ width: 125 }}
-            value={citationStyle}
-            onChange={(e) => setCitationStyle(e.target.value as CitationStyle)}
+            style={{ width: 175 }}
+            value={docConfig.typstBibStyle ?? ''}
+            onChange={(e) => {
+              const nextBibStyle = e.target.value || undefined;
+              const styleDefaults = getLayoutDefaultsForTypstStyle(nextBibStyle);
+              const nextDocConfig = { ...docConfig, ...styleDefaults, typstBibStyle: nextBibStyle };
+              setDocConfig(nextDocConfig);
+              setCitationStyle(mapTypstBibStyleToCitationStyle(nextBibStyle, defaultCitationStyle));
+              if (onUpdateProjectMetadata) {
+                void onUpdateProjectMetadata(
+                  metaTitle,
+                  metaDescription,
+                  project.wordTarget,
+                  nextDocConfig
+                );
+              }
+            }}
+            title="Typst Bibliography Style (synced with Document Setup & Live Preview)"
           >
-            {CSL_STYLE_CATALOG.map((style) => (
-              <option key={style.id} value={style.id}>
-                {style.label}
+            {TYPST_NATIVE_BIB_STYLES.map((st) => (
+              <option key={st.id || 'auto'} value={st.id}>
+                {st.id ? st.label.replace(/^Typst Native:\s*/, 'Typst: ') : 'Auto (CSL)'}
               </option>
             ))}
           </select>
@@ -623,65 +718,8 @@ export function SectionEditorView({
           style={{ background: 'var(--bg-page)', borderColor: 'var(--accent)', gap: 8 }}
         >
           <div className="row" style={{ justifyContent: 'space-between' }}>
-            <strong style={{ fontSize: 13 }}>Document Setup (Typst-powered, zero code)</strong>
+            <strong style={{ fontSize: 13 }}>Document Setup (Typst Helper)</strong>
             <div className="row" style={{ gap: 6 }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  setCitationStyle('abnt');
-                  setDocConfig((prev) => ({
-                    ...prev,
-                    pageSize: 'a4',
-                    orientation: 'portrait',
-                    columns: 1,
-                    fontFamily: 'times',
-                    fontSizePt: 12,
-                    lineSpacing: 1.5,
-                    margins: 'abnt'
-                  }));
-                }}
-              >
-                Preset: ABNT
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  setCitationStyle('apa');
-                  setDocConfig((prev) => ({
-                    ...prev,
-                    pageSize: 'letter',
-                    orientation: 'portrait',
-                    columns: 1,
-                    fontFamily: 'times',
-                    fontSizePt: 12,
-                    lineSpacing: 2.0,
-                    margins: 'apa'
-                  }));
-                }}
-              >
-                Preset: APA 7
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  setCitationStyle('ieee');
-                  setDocConfig((prev) => ({
-                    ...prev,
-                    pageSize: 'letter',
-                    orientation: 'portrait',
-                    columns: 2,
-                    fontFamily: 'times',
-                    fontSizePt: 10,
-                    lineSpacing: 1.0,
-                    margins: 'ieee'
-                  }));
-                }}
-              >
-                Preset: IEEE 2-Col
-              </button>
               {onImportLaTeX && (
                 <label className="btn btn-sm btn-primary" style={{ cursor: 'pointer' }}>
                   Import .tex
@@ -850,6 +888,31 @@ export function SectionEditorView({
             </div>
           </div>
           <div className="row" style={{ gap: 10 }}>
+            <div className="field" style={{ flex: 1, minWidth: 160 }}>
+              <label>Typst Bibliography Style</label>
+              <select
+                className="select"
+                value={docConfig.typstBibStyle ?? ''}
+                onChange={(e) => {
+                  const nextBibStyle = e.target.value || undefined;
+                  const styleDefaults = getLayoutDefaultsForTypstStyle(nextBibStyle);
+                  setDocConfig({
+                    ...docConfig,
+                    ...styleDefaults,
+                    typstBibStyle: nextBibStyle
+                  });
+                  setCitationStyle(
+                    mapTypstBibStyleToCitationStyle(nextBibStyle, defaultCitationStyle)
+                  );
+                }}
+              >
+                {TYPST_NATIVE_BIB_STYLES.map((st) => (
+                  <option key={st.id || 'auto'} value={st.id}>
+                    {st.label}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div className="field" style={{ flex: 1, minWidth: 130 }}>
               <label>Language (Typst / LaTeX)</label>
               <select
@@ -1432,14 +1495,91 @@ export function SectionEditorView({
                     >
                       <Italic size={13} />
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-ghost"
-                      title="Subheading"
-                      onClick={() => applyFormat('\n### ', '', 'Subheading')}
-                    >
-                      <Heading3 size={13} />
-                    </button>
+                    <div ref={headingMenuRef} style={{ position: 'relative' }}>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${headingMenuOpen ? 'btn-primary' : 'btn-ghost'}`}
+                        title="Insert Heading (Levels 2–5, Typst == to =====)"
+                        onClick={() => setHeadingMenuOpen((v) => !v)}
+                        style={{ gap: 4 }}
+                      >
+                        Heading
+                        <ChevronDown size={12} />
+                      </button>
+                      {headingMenuOpen && (
+                        <div
+                          className="card stack"
+                          style={{
+                            position: 'absolute',
+                            top: 'calc(100% + 4px)',
+                            left: 0,
+                            zIndex: 40,
+                            minWidth: 225,
+                            padding: 4,
+                            gap: 2,
+                            background: 'var(--bg-surface)',
+                            border: '1px solid var(--border)',
+                            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.28)'
+                          }}
+                        >
+                          {[
+                            {
+                              id: '2',
+                              label: 'H2 — Section',
+                              marker: '==',
+                              prefix: '\n== ',
+                              suffix: '',
+                              fallback: 'Subheading Level 2'
+                            },
+                            {
+                              id: '3',
+                              label: 'H3 — Subsection',
+                              marker: '===',
+                              prefix: '\n=== ',
+                              suffix: '',
+                              fallback: 'Subheading Level 3'
+                            },
+                            {
+                              id: '4',
+                              label: 'H4 — Sub-subsection',
+                              marker: '====',
+                              prefix: '\n==== ',
+                              suffix: '\nParagraph text continues on the same line.',
+                              fallback: 'Subheading Level 4'
+                            },
+                            {
+                              id: '5',
+                              label: 'H5 — Level 5',
+                              marker: '=====',
+                              prefix: '\n===== ',
+                              suffix: '\nParagraph text continues on the same line.',
+                              fallback: 'Subheading Level 5'
+                            }
+                          ].map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              style={{
+                                justifyContent: 'space-between',
+                                width: '100%',
+                                padding: '6px 8px',
+                                fontSize: 12
+                              }}
+                              onClick={() => {
+                                void applyFormat(item.prefix, item.suffix, item.fallback);
+                                setHeadingMenuOpen(false);
+                              }}
+                            >
+                              <span>{item.label}</span>
+                              <span className="mono muted" style={{ fontSize: 11 }}>
+                                {item.marker}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                     <button
                       type="button"
                       className="btn btn-sm btn-ghost"
@@ -1460,7 +1600,7 @@ export function SectionEditorView({
                       type="button"
                       className="btn btn-sm btn-ghost mono"
                       style={{ fontSize: 11.5 }}
-                      title="Inline LaTeX math ($...$)"
+                      title="Inline math ($...$, Typst & LaTeX)"
                       onClick={() => applyFormat('$', '$', 'E = mc^2')}
                     >
                       $x$
@@ -1469,15 +1609,15 @@ export function SectionEditorView({
                       type="button"
                       className="btn btn-sm btn-ghost mono"
                       style={{ fontSize: 11.5 }}
-                      title="Display LaTeX equation ($$...$$)"
-                      onClick={() => applyFormat('\n$$\n', '\n$$\n', '\\sum_{i=1}^{n} x_i')}
+                      title="Display equation ($$...$$, Typst math)"
+                      onClick={() => applyFormat('\n$$\n', '\n$$\n', 'sum_(i=1)^n x_i')}
                     >
                       $$
                     </button>
                     <button
                       type="button"
                       className="btn btn-sm btn-ghost"
-                      title="Insert Markdown Table with Caption & Note"
+                      title="Insert Table (Typst #figure(table(...)))"
                       onClick={() =>
                         applyFormat(
                           '\nTable: Summary of results | Note: Source or explanatory note.\n| Column 1 | Column 2 | Column 3 |\n| :--- | :---: | ---: |\n| ',
@@ -1491,7 +1631,7 @@ export function SectionEditorView({
                     <label
                       className="btn btn-sm btn-ghost"
                       style={{ cursor: 'pointer' }}
-                      title="Insert Figure (choose image, or drag/paste into editor)"
+                      title="Insert Figure (Typst #figure(image(...)), or drag/paste into editor)"
                     >
                       <ImageIcon size={13} />
                       <input
@@ -1509,8 +1649,8 @@ export function SectionEditorView({
                     <button
                       type="button"
                       className="btn btn-sm btn-ghost"
-                      title="Insert Page Break (---pagebreak---)"
-                      onClick={() => applyFormat('\n\n---pagebreak---\n\n', '', '')}
+                      title="Insert Page Break (Typst #pagebreak())"
+                      onClick={() => applyFormat('\n\n#pagebreak()\n\n', '', '')}
                     >
                       Page Break
                     </button>
@@ -1535,7 +1675,7 @@ export function SectionEditorView({
                       type="button"
                       className="btn btn-sm btn-ghost mono"
                       style={{ fontSize: 11.5 }}
-                      title="Insert Footnote ([^1])"
+                      title="Insert Footnote (Typst #footnote[...])"
                       onClick={() => {
                         const nextNum = (draftContent.match(/\[\^\d+\]/g)?.length ?? 0) + 1;
                         void applyFormat(
@@ -1639,12 +1779,24 @@ export function SectionEditorView({
                       </div>
                       <select
                         className="select"
-                        style={{ width: 'auto', minWidth: 175 }}
+                        style={{ width: 'auto', minWidth: 165 }}
                         value={citationPlacement}
                         onChange={(e) => setCitationPlacement(e.target.value as CitationPlacement)}
                       >
                         <option value="parenthetical">Parenthetical [@key]</option>
                         <option value="narrative">Narrative (Author, yr)</option>
+                      </select>
+                      <select
+                        className="select"
+                        style={{ width: 'auto', minWidth: 175 }}
+                        value={citeIncludeText}
+                        onChange={(e) =>
+                          setCiteIncludeText(e.target.value as 'ref_only' | 'with_quote')
+                        }
+                        title="Choose whether to insert only the reference or include the direct quote text"
+                      >
+                        <option value="ref_only">Reference only</option>
+                        <option value="with_quote">Direct quote + reference</option>
                       </select>
                     </div>
                     <div className="stack" style={{ maxHeight: 200, overflowY: 'auto', gap: 6 }}>

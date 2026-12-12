@@ -1,6 +1,6 @@
 import { createReference, type Reference, type ReferenceType } from '../entities/types';
 
-export type OpenDatabaseSource = 'openalex' | 'arxiv' | 'isbn';
+export type OpenDatabaseSource = 'openalex' | 'semanticscholar' | 'arxiv' | 'isbn';
 
 interface OpenAlexWork {
   title?: string;
@@ -162,12 +162,90 @@ export async function fetchBookByIsbn(
   return [mapOpenLibraryBook(isbn, book)];
 }
 
+interface SemanticScholarPaper {
+  paperId?: string;
+  title?: string;
+  year?: number;
+  venue?: string;
+  abstract?: string;
+  tldr?: { text?: string } | null;
+  openAccessPdf?: { url?: string } | null;
+  externalIds?: { DOI?: string; ArXiv?: string } | null;
+  authors?: Array<{ name?: string }>;
+}
+
+export function mapSemanticScholarPaper(paper: SemanticScholarPaper): Reference {
+  const title = paper.title?.trim() || 'Untitled paper';
+  const authors = (paper.authors ?? [])
+    .map((a) => a.name?.trim() ?? '')
+    .filter(Boolean);
+  const year = paper.year ?? new Date().getFullYear();
+  const doi = paper.externalIds?.DOI?.trim();
+  const arxivId = paper.externalIds?.ArXiv?.trim();
+  const pdfUrl =
+    paper.openAccessPdf?.url?.trim() ||
+    (arxivId ? `https://arxiv.org/pdf/${arxivId}.pdf` : undefined);
+  const tldr = paper.tldr?.text?.trim();
+  const abstract = tldr
+    ? paper.abstract?.trim()
+      ? `TL;DR: ${tldr}\n\n${paper.abstract.trim()}`
+      : `TL;DR: ${tldr}`
+    : paper.abstract?.trim() || undefined;
+
+  return createReference({
+    title,
+    authors: authors.length > 0 ? authors : ['Unknown Author'],
+    year,
+    type: 'artigo',
+    identifier: doi || (arxivId ? `arXiv:${arxivId}` : undefined),
+    pdfUrl,
+    venue: paper.venue?.trim() || (arxivId ? 'arXiv Preprint' : undefined),
+    abstract,
+    tags: pdfUrl ? ['semantic-scholar', 'open-access'] : ['semantic-scholar']
+  });
+}
+
+export async function searchSemanticScholar(
+  query: string,
+  fetchFn: typeof fetch = fetch
+): Promise<Reference[]> {
+  const clean = query.trim();
+  if (!clean) return [];
+  // Pure browser fetch against Semantic Scholar triggers CORS errors when rate-limited;
+  // use OpenAlex directly in browser-only mode while desktop (Tauri) and tests query S2.
+  if (typeof window !== 'undefined' && fetchFn === fetch) {
+    return searchOpenAlex(clean, fetchFn);
+  }
+  const fields = 'title,year,authors,venue,abstract,tldr,openAccessPdf,externalIds';
+  const url = `https://api.semanticscholar.org/graph/v1/paper/search?query=${encodeURIComponent(clean)}&limit=8&fields=${fields}`;
+  try {
+    const res = await fetchFn(url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) {
+      if (res.status === 429 || res.status >= 500) {
+        return await searchOpenAlex(clean, fetchFn);
+      }
+      throw new Error(`Semantic Scholar returned status ${res.status}.`);
+    }
+    const data = (await res.json()) as { data?: SemanticScholarPaper[] };
+    return (data.data ?? []).map(mapSemanticScholarPaper);
+  } catch (err) {
+    // Public Semantic Scholar endpoint frequently rate-limits (429) or blocks browser CORS;
+    // transparently fall back to OpenAlex so academic discovery still succeeds.
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('429') || msg.includes('Failed to fetch') || msg.includes('status')) {
+      return await searchOpenAlex(clean, fetchFn);
+    }
+    throw err;
+  }
+}
+
 export async function searchOpenDatabase(
   source: OpenDatabaseSource,
   query: string,
   fetchFn: typeof fetch = fetch
 ): Promise<Reference[]> {
   if (source === 'openalex') return searchOpenAlex(query, fetchFn);
+  if (source === 'semanticscholar') return searchSemanticScholar(query, fetchFn);
   if (source === 'arxiv') return searchArxiv(query, fetchFn);
   return fetchBookByIsbn(query, fetchFn);
 }

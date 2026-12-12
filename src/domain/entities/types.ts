@@ -65,6 +65,23 @@ export interface NoteRelation {
   createdAt: string;
 }
 
+export interface PdfHighlightRect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  width: number;
+  height: number;
+  pageNumber: number;
+}
+
+export interface PdfHighlightPosition {
+  type: 'text' | 'area';
+  boundingRect: PdfHighlightRect;
+  rects: PdfHighlightRect[];
+  usePdfCoordinates?: boolean;
+}
+
 export interface NoteCard {
   id: string;
   referenceId: string;
@@ -73,6 +90,7 @@ export interface NoteCard {
   sourceQuote?: string;
   observation?: string;
   location?: string;
+  pdfPosition?: PdfHighlightPosition;
   concepts: string[];
   createdAt: string;
   updatedAt: string;
@@ -125,6 +143,7 @@ export interface DocumentLayoutConfig {
   dateText?: string;
   language?: 'english' | 'portuguese' | 'spanish';
   includeToc?: boolean;
+  typstBibStyle?: string;
   authors: AuthorEntry[];
   abstractText?: string;
   keywords?: string;
@@ -279,6 +298,7 @@ export interface CreateNoteCardInput {
   sourceQuote?: string;
   observation?: string;
   location?: string;
+  pdfPosition?: PdfHighlightPosition;
   concepts?: string[];
 }
 
@@ -292,6 +312,7 @@ export function createNoteCard(input: CreateNoteCardInput): NoteCard {
     sourceQuote: input.sourceQuote?.trim() || undefined,
     observation: input.observation?.trim() || undefined,
     location: input.location?.trim() || undefined,
+    pdfPosition: input.pdfPosition,
     concepts: normalizeTags(input.concepts ?? []),
     createdAt: now,
     updatedAt: now

@@ -181,14 +181,51 @@ export async function exportDesktopViaPandoc(params: {
 
 export async function compileDesktopTypstToPdf(
   typContent: string,
+  bibContent: string,
   defaultName: string
 ): Promise<{ ok: boolean; saved_path: string | null; message: string } | null> {
   const tauri = getTauriInternals();
   if (!tauri) return null;
   return tauri.invoke<{ ok: boolean; saved_path: string | null; message: string }>(
     'compile_typst_to_pdf',
-    { typContent, defaultName }
+    { typContent, bibContent, defaultName }
   );
+}
+
+export async function previewDesktopTypstPdf(
+  typContent: string,
+  bibContent: string
+): Promise<{ ok: boolean; saved_path: string | null; message: string } | null> {
+  const tauri = getTauriInternals();
+  if (!tauri) return null;
+  return tauri.invoke<{ ok: boolean; saved_path: string | null; message: string }>(
+    'preview_typst_pdf',
+    { typContent, bibContent }
+  );
+}
+
+export interface HayagrivaFormatResult {
+  ok: boolean;
+  bibliography: string[];
+  inline_citations: Record<string, string>;
+  yaml: string | null;
+  message: string;
+}
+
+export async function formatDesktopBibliographyHayagriva(
+  bibContent: string,
+  styleId: string,
+  citeKeys: string[],
+  locale?: string
+): Promise<HayagrivaFormatResult | null> {
+  const tauri = getTauriInternals();
+  if (!tauri) return null;
+  return tauri.invoke<HayagrivaFormatResult>('format_bibliography_hayagriva', {
+    bibContent,
+    styleId,
+    citeKeys,
+    locale: locale ?? null
+  });
 }
 
 export async function saveDesktopImageAsset(

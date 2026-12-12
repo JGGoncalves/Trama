@@ -2,10 +2,12 @@ import { useEffect, useState, type ChangeEvent } from 'react';
 import { Download, FileText, FolderOpen, RotateCcw, Upload, X } from 'lucide-react';
 import {
   compileDesktopTypstToPdf,
+  formatDesktopBibliographyHayagriva,
   getDesktopPublishingEngines,
   getDesktopWorkspacePath,
   isTauriDesktop,
   openDesktopWorkspaceFolder,
+  previewDesktopTypstPdf,
   printDesktopOrWebWindow,
   saveDesktopFileWithDialog,
   type PublishingEnginesStatus
@@ -40,8 +42,12 @@ import {
   exportProjectToLaTeX,
   exportProjectToMarkdown,
   exportProjectToTypst,
-  exportReferencesToBibTeX
+  exportReferencesToBibTeX,
+  getLayoutDefaultsForTypstStyle,
+  mapCitationStyleToTypstBibStyle,
+  mapTypstBibStyleToCitationStyle
 } from '../../domain/export/exporters';
+import abntCslRaw from '../../../src-tauri/resources/abnt.csl?raw';
 import { buildZipBlob, type ZipEntryInput } from '../../domain/export/zipExporter';
 import { exportReferencesToRis } from '../../domain/import/risImporter';
 import { MarkdownLatexPreview } from '../editor/MarkdownLatexPreview';
@@ -91,10 +97,13 @@ export function ExportModal({
   onImportJsonBackup,
   onResetToSeed
 }: ExportModalProps) {
-  const [citationStyle, setCitationStyle] = useState<CitationStyle>(defaultCitationStyle);
+  const [citationStyle, setCitationStyle] = useState<CitationStyle>(() =>
+    mapTypstBibStyleToCitationStyle(project.documentConfig?.typstBibStyle, defaultCitationStyle)
+  );
+  const [styleOverriddenInModal, setStyleOverriddenInModal] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [showMoreFormats, setShowMoreFormats] = useState(false);
-  const [previewTab, setPreviewTab] = useState<'md' | 'bib' | 'json'>('md');
+  const [previewTab, setPreviewTab] = useState<'typ' | 'md' | 'bib' | 'json'>('typ');
   const [docxBusy, setDocxBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -114,6 +123,13 @@ export function ExportModal({
   }, [isDesktop]);
 
   useEffect(() => {
+    setCitationStyle(
+      mapTypstBibStyleToCitationStyle(project.documentConfig?.typstBibStyle, defaultCitationStyle)
+    );
+    setStyleOverriddenInModal(false);
+  }, [project.documentConfig?.typstBibStyle, defaultCitationStyle]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -121,10 +137,27 @@ export function ExportModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  const mdContent = exportProjectToMarkdown(project, citationStyle);
-  const cardsMdContent = exportNoteCardsToMarkdown(project);
-  const texContent = exportProjectToLaTeX(project, citationStyle);
-  const typContent = exportProjectToTypst(project, citationStyle);
+  const effectiveTypstProject: ResearchProject = styleOverriddenInModal
+    ? {
+        ...project,
+        documentConfig: {
+          pageSize: 'a4',
+          columns: 1,
+          fontSizePt: 12,
+          lineSpacing: 1.5,
+          margins: 'standard',
+          authors: [],
+          ...project.documentConfig,
+          ...getLayoutDefaultsForTypstStyle(mapCitationStyleToTypstBibStyle(citationStyle)),
+          typstBibStyle: mapCitationStyleToTypstBibStyle(citationStyle)
+        }
+      }
+    : project;
+
+  const mdContent = exportProjectToMarkdown(effectiveTypstProject, citationStyle);
+  const cardsMdContent = exportNoteCardsToMarkdown(effectiveTypstProject);
+  const texContent = exportProjectToLaTeX(effectiveTypstProject, citationStyle);
+  const typContent = exportProjectToTypst(effectiveTypstProject, citationStyle);
   const bibContent = exportReferencesToBibTeX(project.references);
   const risContent = exportReferencesToRis(project.references);
   const cslJsonContent = exportReferencesToCslJson(project.references);
@@ -154,7 +187,13 @@ export function ExportModal({
   }
 
   const activeContent =
-    previewTab === 'md' ? mdContent : previewTab === 'bib' ? bibContent : jsonContent;
+    previewTab === 'typ'
+      ? typContent
+      : previewTab === 'md'
+        ? mdContent
+        : previewTab === 'bib'
+          ? bibContent
+          : jsonContent;
 
   async function handleRestoreJson(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -195,9 +234,11 @@ export function ExportModal({
       text.replace(new RegExp(`${TRAMA_ASSET_PREFIX}([a-zA-Z0-9_.-]+)`, 'g'), 'assets/$1');
 
     const entries: ZipEntryInput[] = [
+      { name: 'trama-manuscript.typ', data: encoder.encode(typContent) },
       { name: 'trama-manuscript.md', data: encoder.encode(rewriteAssets(mdContent)) },
       { name: 'trama-manuscript.tex', data: encoder.encode(rewriteAssets(texContent)) },
       { name: 'trama-references.bib', data: encoder.encode(bibContent) },
+      { name: 'abnt.csl', data: encoder.encode(abntCslRaw) },
       { name: 'trama-references.ris', data: encoder.encode(risContent) },
       { name: 'trama-references.csl.json', data: encoder.encode(cslJsonContent) },
       { name: 'trama-notes.md', data: encoder.encode(cardsMdContent) },
@@ -323,7 +364,10 @@ export function ExportModal({
             className="select"
             style={{ width: 135 }}
             value={citationStyle}
-            onChange={(e) => setCitationStyle(e.target.value as CitationStyle)}
+            onChange={(e) => {
+              setCitationStyle(e.target.value as CitationStyle);
+              setStyleOverriddenInModal(true);
+            }}
           >
             {CSL_STYLE_CATALOG.map((style) => (
               <option key={style.id} value={style.id}>
@@ -339,6 +383,7 @@ export function ExportModal({
               if (isDesktop && engines?.typst) {
                 const res = await compileDesktopTypstToPdf(
                   typContent,
+                  bibContent,
                   `trama-manuscript-${citationStyle}.pdf`
                 );
                 if (res?.ok) setStatus(res.message);
@@ -356,6 +401,26 @@ export function ExportModal({
             <FileText size={15} />
             PDF (Typst)
           </button>
+          {isDesktop && engines?.typst && (
+            <button
+              className="btn"
+              onClick={async () => {
+                setError(null);
+                setStatus(null);
+                try {
+                  const res = await previewDesktopTypstPdf(typContent, bibContent);
+                  if (res?.ok) setStatus(res.message);
+                  else if (res) setError(res.message);
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                }
+              }}
+              title="Compile and open Typst PDF preview in your system PDF viewer"
+            >
+              <FileText size={14} />
+              Preview Typst PDF
+            </button>
+          )}
           <button className="btn" disabled={docxBusy} onClick={handleExportDocx}>
             <FileText size={14} />
             {docxBusy ? 'Generating...' : 'Word (.docx)'}
@@ -395,6 +460,39 @@ export function ExportModal({
                 <Download size={13} />
                 BibTeX
               </button>
+              {isDesktop && (
+                <button
+                  className="btn btn-sm"
+                  title="Export bibliography in Hayagriva YAML (.yml) format (Typst native)"
+                  onClick={async () => {
+                    setError(null);
+                    setStatus(null);
+                    try {
+                      const res = await formatDesktopBibliographyHayagriva(
+                        bibContent,
+                        project.documentConfig?.typstBibStyle || citationStyle,
+                        []
+                      );
+                      if (res?.ok && res.yaml) {
+                        await triggerDownload(
+                          'trama-references.yml',
+                          res.yaml,
+                          'text/yaml',
+                          setStatus,
+                          setError
+                        );
+                      } else if (res) {
+                        setError(res.message);
+                      }
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : String(err));
+                    }
+                  }}
+                >
+                  <Download size={13} />
+                  Hayagriva (.yml)
+                </button>
+              )}
               <button
                 className="btn btn-sm"
                 onClick={() => void triggerDownload('trama-manuscript.tex', texContent, 'text/x-tex', setStatus, setError)}
@@ -446,6 +544,12 @@ export function ExportModal({
         {showPreview && (
           <div className="stack" style={{ gap: 8 }}>
             <div className="row" style={{ gap: 6 }}>
+              <button
+                className={`btn btn-sm ${previewTab === 'typ' ? 'btn-primary' : ''}`}
+                onClick={() => setPreviewTab('typ')}
+              >
+                Typst
+              </button>
               <button
                 className={`btn btn-sm ${previewTab === 'md' ? 'btn-primary' : ''}`}
                 onClick={() => setPreviewTab('md')}

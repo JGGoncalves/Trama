@@ -331,7 +331,11 @@ export function formatBibliographyEntry(
     const authorsStr =
       ieeeAuthors.length > 3 ? `${ieeeAuthors[0]} et al.` : ieeeAuthors.join(', ');
     const venuePart = ref.venue ? ` ${ref.venue},` : '';
-    const idPart = ref.identifier ? ` doi: ${ref.identifier}.` : '';
+    const idPart = ref.identifier
+      ? ref.identifier.startsWith('10.')
+        ? ` doi: ${ref.identifier}.`
+        : ` ${ref.identifier}.`
+      : '';
     const idx = numericIndex ?? 1;
     return `[${idx}] ${authorsStr}, "${ref.title},"${venuePart} ${ref.year}.${idPart}`
       .replace(/\s+/g, ' ')
@@ -406,7 +410,9 @@ export function formatBibliographyEntry(
         : ` DOI/ID: ${ref.identifier}.`
       : '';
 
-    return `${authorsStr}. ${ref.title}.${venuePart} ${ref.year}.${idPart}`.replace(/\s+/g, ' ').trim();
+    return `${authorsStr.replace(/\.$/, '')}. ${ref.title}.${venuePart} ${ref.year}.${idPart}`
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 
   // APA 7

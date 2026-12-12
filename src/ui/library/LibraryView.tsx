@@ -298,7 +298,9 @@ export function LibraryView({
         }
       }
     } catch (err) {
-      setLookupError(err instanceof Error ? err.message : 'Search failed.');
+      setLookupError(
+        err instanceof Error ? err.message : typeof err === 'string' && err ? err : 'Search failed.'
+      );
     } finally {
       setLookupBusy(false);
     }
@@ -437,9 +439,10 @@ export function LibraryView({
                   }}
                 >
                   <option value="openalex">OpenAlex (Title / Author)</option>
+                  <option value="semanticscholar">Semantic Scholar (AI TL;DR + OA)</option>
                   <option value="arxiv">arXiv (Preprints)</option>
                   <option value="isbn">OpenLibrary (ISBN)</option>
-                  <option value="doi">Crossref (Exact DOI)</option>
+                  <option value="doi">Crossref + Unpaywall (DOI)</option>
                 </select>
                 <input
                   className="input"
@@ -478,11 +481,29 @@ export function LibraryView({
                         }}
                       >
                         <div style={{ flex: 1 }}>
-                          <strong style={{ fontSize: 13 }}>{cand.title}</strong>
+                          <div className="row" style={{ gap: 6 }}>
+                            <strong style={{ fontSize: 13 }}>{cand.title}</strong>
+                            {cand.pdfUrl && <span className="badge badge-accent">OA PDF</span>}
+                          </div>
                           <div className="topbar-meta">
                             {cand.authors.join('; ')} ({cand.year})
                             {cand.venue ? ` • ${cand.venue}` : ''}
                           </div>
+                          {cand.abstract && (
+                            <div
+                              className="muted"
+                              style={{
+                                fontSize: 11.5,
+                                marginTop: 4,
+                                display: '-webkit-box',
+                                WebkitLineClamp: 2,
+                                WebkitBoxOrient: 'vertical',
+                                overflow: 'hidden'
+                              }}
+                            >
+                              {cand.abstract}
+                            </div>
+                          )}
                         </div>
                         {dup ? (
                           <span className="badge">Saved (@{dup.existing.citeKey})</span>

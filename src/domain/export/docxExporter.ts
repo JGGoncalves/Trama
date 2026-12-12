@@ -407,6 +407,8 @@ export function buildDocxDocument(
   ];
 
   const cfg = project.documentConfig;
+  const apaHalfPt = (cfg?.fontSizePt ?? 12) * 2;
+  const h1Size = style === 'apa' ? apaHalfPt : 26;
   if (cfg?.subtitle?.trim()) {
     children.push(
       new Paragraph({
@@ -498,7 +500,7 @@ export function buildDocxDocument(
             bold: true,
             color: '111111',
             font: 'Times New Roman',
-            size: 26
+            size: h1Size
           })
         ]
       })
@@ -611,7 +613,7 @@ export function buildDocxDocument(
             bold: true,
             color: '111111',
             font: 'Times New Roman',
-            size: 26
+            size: h1Size
           })
         ]
       })

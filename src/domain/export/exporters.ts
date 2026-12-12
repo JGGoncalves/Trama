@@ -15,6 +15,7 @@ import {
 } from '../editor/markdownLatex';
 import {
   NOTE_CARD_TYPE_LABELS,
+  type DocumentLayoutConfig,
   type Reference,
   type ReferenceType,
   type ResearchProject
@@ -311,15 +312,223 @@ function escapeTypst(raw: string): string {
     .replace(/_/g, '\\_');
 }
 
-function markdownToTypstBody(raw: string): string {
-  const lines = raw
+export const TYPST_NATIVE_BIB_STYLES: Array<{ id: string; label: string }> = [
+  { id: '', label: 'Auto (Follow Editor Norm)' },
+  { id: 'abnt.csl', label: 'Typst Native: ABNT (NBR 6023)' },
+  { id: 'apa', label: 'Typst Native: APA 7' },
+  { id: 'ieee', label: 'Typst Native: IEEE' },
+  { id: 'chicago-author-date', label: 'Typst Native: Chicago (Author-Date)' },
+  { id: 'chicago-notes', label: 'Typst Native: Chicago (Notes)' },
+  { id: 'modern-language-association', label: 'Typst Native: MLA 9' },
+  { id: 'vancouver', label: 'Typst Native: Vancouver' },
+  { id: 'nature', label: 'Typst Native: Nature' },
+  { id: 'harvard-cite-them-right', label: 'Typst Native: Harvard' },
+  { id: 'springer-lecture-notes-in-computer-science', label: 'Typst Native: Springer LNCS' },
+  { id: 'association-for-computing-machinery', label: 'Typst Native: ACM' }
+];
+
+export function mapTypstBibStyleToCitationStyle(
+  typstBibStyle?: string,
+  fallback: CitationStyle = 'abnt'
+): CitationStyle {
+  switch (typstBibStyle) {
+    case 'abnt.csl':
+      return 'abnt';
+    case 'apa':
+    case 'harvard-cite-them-right':
+      return 'apa';
+    case 'ieee':
+    case 'springer-lecture-notes-in-computer-science':
+    case 'association-for-computing-machinery':
+      return 'ieee';
+    case 'vancouver':
+    case 'nature':
+      return 'vancouver';
+    case 'chicago-author-date':
+    case 'chicago-notes':
+      return 'chicago';
+    case 'modern-language-association':
+      return 'mla';
+    default:
+      return fallback;
+  }
+}
+
+export function mapCitationStyleToTypstBibStyle(style: CitationStyle): string {
+  switch (style) {
+    case 'abnt':
+      return 'abnt.csl';
+    case 'apa':
+      return 'apa';
+    case 'ieee':
+      return 'ieee';
+    case 'vancouver':
+      return 'vancouver';
+    case 'chicago':
+      return 'chicago-author-date';
+    case 'mla':
+      return 'modern-language-association';
+  }
+}
+
+export function getLayoutDefaultsForTypstStyle(
+  typstBibStyle?: string
+): Partial<DocumentLayoutConfig> {
+  switch (typstBibStyle) {
+    case 'abnt.csl':
+      return {
+        pageSize: 'a4',
+        columns: 1,
+        fontFamily: 'times',
+        fontSizePt: 12,
+        lineSpacing: 1.5,
+        margins: 'abnt'
+      };
+    case 'apa':
+    case 'chicago-author-date':
+    case 'chicago-notes':
+    case 'modern-language-association':
+      return {
+        pageSize: 'letter',
+        columns: 1,
+        fontFamily: 'times',
+        fontSizePt: 12,
+        lineSpacing: 2.0,
+        margins: 'apa'
+      };
+    case 'ieee':
+    case 'association-for-computing-machinery':
+      return {
+        pageSize: 'letter',
+        columns: 2,
+        fontFamily: 'times',
+        fontSizePt: 10,
+        lineSpacing: 1.0,
+        margins: 'ieee'
+      };
+    case 'springer-lecture-notes-in-computer-science':
+      return {
+        pageSize: 'a4',
+        columns: 1,
+        fontFamily: 'serif',
+        fontSizePt: 10,
+        lineSpacing: 1.0,
+        margins: 'standard'
+      };
+    case 'vancouver':
+    case 'nature':
+      return {
+        pageSize: 'a4',
+        columns: 1,
+        fontFamily: 'times',
+        fontSizePt: 11,
+        lineSpacing: 1.5,
+        margins: 'standard'
+      };
+    case 'harvard-cite-them-right':
+      return {
+        pageSize: 'a4',
+        columns: 1,
+        fontFamily: 'times',
+        fontSizePt: 12,
+        lineSpacing: 1.5,
+        margins: 'standard'
+      };
+    default:
+      return {};
+  }
+}
+
+function formatTypstInline(
+  raw: string,
+  footnotes: Map<string, string>,
+  nativeRefKeys?: Set<string>
+): string {
+  const tokens: string[] = [];
+  let tokenized = raw
+    .replace(/\[@([a-zA-Z0-9_-]+)(?:,\s*([^\]]+))?\]/g, (_m, key: string, loc?: string) => {
+      const idx = tokens.length;
+      if (loc && loc.trim()) {
+        tokens.push(`#cite(<${key}>, supplement: [${escapeTypst(loc.trim())}])`);
+      } else {
+        tokens.push(`@${key}`);
+      }
+      return `@@TYPSTTOK${idx}@@`;
+    });
+
+  if (nativeRefKeys && nativeRefKeys.size > 0) {
+    tokenized = tokenized.replace(/(^|[^\w\\])@([a-zA-Z0-9_-]+)/g, (full, prefix: string, key: string) => {
+      if (!nativeRefKeys.has(key)) return full;
+      const idx = tokens.length;
+      tokens.push(`@${key}`);
+      return `${prefix}@@TYPSTTOK${idx}@@`;
+    });
+  }
+
+  tokenized = tokenized
+    .replace(/\[\^([a-zA-Z0-9_-]+)\]/g, (_m, id: string) => {
+      const note = footnotes.get(id);
+      if (!note) return '';
+      const idx = tokens.length;
+      tokens.push(`#footnote[${escapeTypst(note)}]`);
+      return `@@TYPSTTOK${idx}@@`;
+    })
+    .replace(/\$\$([^$]+)\$\$/g, (_m, inner: string) => {
+      const idx = tokens.length;
+      tokens.push(`$ ${inner.trim()} $`);
+      return `@@TYPSTTOK${idx}@@`;
+    })
+    .replace(/\$([^$]+)\$/g, (_m, inner: string) => {
+      const idx = tokens.length;
+      tokens.push(`$${inner.trim()}$`);
+      return `@@TYPSTTOK${idx}@@`;
+    })
+    .replace(/\*\*([^*]+)\*\*/g, (_m, inner: string) => {
+      const idx = tokens.length;
+      tokens.push(`#strong[${escapeTypst(inner)}]`);
+      return `@@TYPSTTOK${idx}@@`;
+    })
+    .replace(/\*([^*]+)\*/g, (_m, inner: string) => {
+      const idx = tokens.length;
+      tokens.push(`#emph[${escapeTypst(inner)}]`);
+      return `@@TYPSTTOK${idx}@@`;
+    });
+
+  let converted = escapeTypst(tokenized);
+  converted = converted.replace(
+    /\\@\\@TYPSTTOK(\d+)\\@\\@/g,
+    (_m, i: string) => tokens[Number(i)] ?? ''
+  );
+  return converted;
+}
+
+function markdownToTypstBody(
+  raw: string,
+  style: CitationStyle,
+  nativeRefKeys?: Set<string>
+): string {
+  const rawLines = raw
     .replace(/\r\n/g, '\n')
     .replace(/\s*---pagebreak---\s*/gi, '\n\n#pagebreak()\n\n')
     .split('\n');
 
+  const footnotes = new Map<string, string>();
+  const lines: string[] = [];
+  for (const line of rawLines) {
+    const fnMatch = /^\[\^([a-zA-Z0-9_-]+)\]:\s*(.+)$/.exec(line.trim());
+    if (fnMatch) {
+      footnotes.set(fnMatch[1]!, fnMatch[2]!.trim());
+    } else {
+      lines.push(line);
+    }
+  }
+
   const out: string[] = [];
-  for (const line of lines) {
-    const trimmed = line.trim();
+  let pendingTableCaption: string | null = null;
+  let pendingTableNote: string | null = null;
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    let trimmed = (lines[idx] ?? '').trim();
     if (!trimmed) {
       out.push('');
       continue;
@@ -328,39 +537,171 @@ function markdownToTypstBody(raw: string): string {
       out.push('#pagebreak()');
       continue;
     }
-    if (trimmed.startsWith('### ')) {
-      out.push(`=== ${escapeTypst(trimmed.slice(4))}`);
+
+    // Fenced code blocks
+    if (trimmed.startsWith('```')) {
+      const codeLines = [trimmed];
+      idx += 1;
+      while (idx < lines.length && !(lines[idx] ?? '').trim().startsWith('```')) {
+        codeLines.push(lines[idx] ?? '');
+        idx += 1;
+      }
+      if (idx < lines.length) codeLines.push((lines[idx] ?? '').trim());
+      out.push(codeLines.join('\n'));
       continue;
     }
-    if (trimmed.startsWith('## ')) {
-      out.push(`== ${escapeTypst(trimmed.slice(3))}`);
+
+    // Table: Caption | Note: ...
+    const tblMetaMatch = /^Table:\s*(.+)$/i.exec(trimmed);
+    if (tblMetaMatch) {
+      const parts = tblMetaMatch[1]!.split(/\s*\|\s*Note:\s*/i);
+      pendingTableCaption = parts[0]?.trim() || null;
+      pendingTableNote = parts[1]?.trim() || null;
+      continue;
+    }
+
+    // Markdown table -> Typst #figure(table(...))
+    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+      const rows: string[][] = [];
+      while (idx < lines.length) {
+        const rowTrim = (lines[idx] ?? '').trim();
+        if (!rowTrim.startsWith('|')) {
+          idx -= 1;
+          break;
+        }
+        const cells = rowTrim
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((c) => c.trim());
+        const isSeparator = cells.every((c) => /^:?-{2,}:?$/.test(c));
+        if (!isSeparator) rows.push(cells);
+        idx += 1;
+      }
+      if (rows.length > 0) {
+        const colCount = Math.max(1, rows[0]!.length);
+        const cellCode = rows
+          .flatMap((r, rIdx) =>
+            r.map((c) =>
+              rIdx === 0
+                ? `[#strong[${formatTypstInline(c, footnotes, nativeRefKeys)}]]`
+                : `[${formatTypstInline(c, footnotes, nativeRefKeys)}]`
+            )
+          )
+          .join(', ');
+        const tblExpr = `table(columns: ${colCount}, ${cellCode})`;
+        if (pendingTableCaption) {
+          const cap = escapeTypst(
+            pendingTableNote ? `${pendingTableCaption} (${pendingTableNote})` : pendingTableCaption
+          );
+          out.push(`#figure(${tblExpr}, caption: [${cap}])`);
+        } else {
+          out.push(`#${tblExpr}`);
+        }
+        pendingTableCaption = null;
+        pendingTableNote = null;
+      }
+      continue;
+    }
+
+    // Figure: ![Caption | Note: ...](src){#label}
+    const imgMatch = /^!\[([^\]]*)\]\(([^)]+)\)(?:\{#([a-zA-Z0-9_:-]+)\})?$/.exec(trimmed);
+    if (imgMatch) {
+      const rawAlt = imgMatch[1]?.trim() || 'Figure';
+      const noteSplit = rawAlt.split(/\s*\|\s*(?:Note|Fonte|Source)\s*:\s*/i);
+      const capText = noteSplit[0]?.trim() || rawAlt;
+      const noteText = noteSplit[1]?.trim() || '';
+      const fullCap = noteText ? `${capText} (${noteText})` : capText;
+      const labelSuffix = imgMatch[3] ? ` <${imgMatch[3]}>` : '';
+      const src = imgMatch[2]!.trim().replace(/^trama-asset:\/\//, 'assets/');
+      if (src.startsWith('assets/')) {
+        out.push(
+          `#figure(image("${src}", width: 80%), caption: [${escapeTypst(fullCap)}])${labelSuffix}`
+        );
+      } else {
+        out.push(`#align(center)[#emph[Figure: ${escapeTypst(fullCap)}]]`);
+      }
+      continue;
+    }
+
+    if (
+      trimmed.startsWith('##### ') ||
+      trimmed.startsWith('#### ') ||
+      trimmed.startsWith('===== ') ||
+      trimmed.startsWith('==== ')
+    ) {
+      const isLevel5 = trimmed.startsWith('##### ') || trimmed.startsWith('===== ');
+      const titleRaw = trimmed.replace(/^(?:#{4,5}|={4,5})\s+/, '').trim().replace(/\.$/, '');
+      if (style === 'apa') {
+        const label = isLevel5
+          ? `#strong[#emph[${escapeTypst(titleRaw)}.]]`
+          : `#strong[${escapeTypst(titleRaw)}.]`;
+        let nextIdx = idx + 1;
+        while (nextIdx < lines.length && !(lines[nextIdx] ?? '').trim()) {
+          nextIdx += 1;
+        }
+        const nextLine = (lines[nextIdx] ?? '').trim();
+        if (nextLine && !nextLine.startsWith('#') && !nextLine.startsWith('=') && !nextLine.startsWith('>')) {
+          idx = nextIdx;
+          out.push(`${label} ${formatTypstInline(nextLine, footnotes, nativeRefKeys)}`);
+        } else {
+          out.push(label);
+        }
+      } else {
+        out.push(`${isLevel5 ? '=====' : '===='} ${escapeTypst(titleRaw)}`);
+      }
+      continue;
+    }
+    if (trimmed.startsWith('### ') || trimmed.startsWith('=== ')) {
+      out.push(`=== ${escapeTypst(trimmed.replace(/^(?:###|===)\s+/, ''))}`);
+      continue;
+    }
+    if (trimmed.startsWith('## ') || trimmed.startsWith('== ')) {
+      out.push(`== ${escapeTypst(trimmed.replace(/^(?:##|==)\s+/, ''))}`);
       continue;
     }
     if (trimmed.startsWith('> ')) {
-      out.push(`#quote(block: true)[${escapeTypst(trimmed.slice(2))}]`);
+      const rawQuote =
+        style === 'apa'
+          ? trimmed.slice(2).trim().replace(/^[“"]|[”"]$/g, '')
+          : trimmed.slice(2);
+      const qBody = formatTypstInline(rawQuote, footnotes, nativeRefKeys);
+      out.push(
+        style === 'apa'
+          ? `#pad(left: 0.5in)[#par(first-line-indent: 0pt)[${qBody}]]`
+          : `#quote(block: true)[${qBody}]`
+      );
       continue;
     }
-    // Extract **bold**, *italic*, and $math$ before escaping Typst specials
-    const tokens: string[] = [];
-    const tokenized = trimmed
-      .replace(/\*\*([^*]+)\*\*/g, (_m, inner: string) => {
-        const idx = tokens.length;
-        tokens.push(`#strong[${escapeTypst(inner)}]`);
-        return `@@TYPSTTOK${idx}@@`;
-      })
-      .replace(/\*([^*]+)\*/g, (_m, inner: string) => {
-        const idx = tokens.length;
-        tokens.push(`#emph[${escapeTypst(inner)}]`);
-        return `@@TYPSTTOK${idx}@@`;
-      })
-      .replace(/\$([^$]+)\$/g, (_m, inner: string) => {
-        const idx = tokens.length;
-        tokens.push(`$${inner}$`);
-        return `@@TYPSTTOK${idx}@@`;
-      });
-    let converted = escapeTypst(tokenized);
-    converted = converted.replace(/\\@\\@TYPSTTOK(\d+)\\@\\@/g, (_m, i: string) => tokens[Number(i)] ?? '');
-    out.push(converted);
+
+    // Bullet lists & numbered lists
+    if (/^[-*]\s+/.test(trimmed)) {
+      out.push(`- ${formatTypstInline(trimmed.replace(/^[-*]\s+/, ''), footnotes, nativeRefKeys)}`);
+      continue;
+    }
+    if (/^\d+\.\s+/.test(trimmed)) {
+      out.push(`+ ${formatTypstInline(trimmed.replace(/^\d+\.\s+/, ''), footnotes, nativeRefKeys)}`);
+      continue;
+    }
+
+    // In APA 7, auto-promote >=40-word inline direct quotes "..." (Citation). to block quotes
+    if (style === 'apa') {
+      trimmed = trimmed.replace(
+        /[“"]([^”"]{80,})[”"]\s*(\([^)]+\))\./g,
+        (full, quoteBody: string, cite: string) => {
+          const words = quoteBody.trim().split(/\s+/).filter(Boolean).length;
+          if (words < 40) return full;
+          const cleanBody = quoteBody.trim().replace(/\.$/, '');
+          return `\n#pad(left: 0.5in)[#par(first-line-indent: 0pt)[${escapeTypst(cleanBody)}. ${escapeTypst(cite)}]]\n`;
+        }
+      );
+      if (trimmed.startsWith('\n#pad(left: 0.5in)')) {
+        out.push(trimmed.trim());
+        continue;
+      }
+    }
+
+    out.push(formatTypstInline(trimmed, footnotes, nativeRefKeys));
   }
   return out.join('\n');
 }
@@ -376,7 +717,14 @@ export function exportProjectToTypst(
   const allLinkedIds = orderedSections.flatMap((s) => s.links.map((l) => l.referenceId));
   const numericOrder = buildDocumentNumericOrder(allTexts, project.references, allLinkedIds);
 
-  const paper = cfg?.pageSize === 'letter' ? 'us-letter' : cfg?.pageSize ?? 'a4';
+  const paper =
+    cfg?.pageSize === 'letter'
+      ? 'us-letter'
+      : cfg?.pageSize === 'legal'
+        ? 'us-legal'
+        : cfg?.pageSize === 'executive'
+          ? 'us-executive'
+          : cfg?.pageSize ?? 'a4';
   const marginBlock =
     cfg?.margins === 'abnt'
       ? '(top: 3cm, left: 3cm, bottom: 2cm, right: 2cm)'
@@ -391,28 +739,37 @@ export function exportProjectToTypst(
               : '(x: 2.5cm, y: 2.5cm)';
   const font =
     cfg?.fontFamily === 'sans'
-      ? '("Helvetica Neue", "Arial")'
+      ? '("Helvetica Neue", "Arial", "Liberation Sans")'
       : cfg?.fontFamily === 'palatino'
-        ? '("Palatino", "Georgia")'
+        ? '("Palatino", "Georgia", "Liberation Serif")'
         : cfg?.fontFamily === 'garamond'
-          ? '("EB Garamond", "Georgia")'
-          : '("Times New Roman", "Georgia")';
+          ? '("EB Garamond", "Georgia", "Liberation Serif")'
+          : cfg?.fontFamily === 'serif'
+            ? '("New Computer Modern", "Georgia", "Liberation Serif")'
+            : '("Times New Roman", "Georgia", "Liberation Serif")';
   const langCode =
     cfg?.language === 'portuguese' ? 'pt' : cfg?.language === 'spanish' ? 'es' : 'en';
 
+  const nativeBibStyle = cfg?.typstBibStyle?.trim() ? cfg.typstBibStyle.trim() : null;
+  const nativeRefKeys = nativeBibStyle
+    ? new Set(project.references.map((r) => r.citeKey).filter(Boolean))
+    : undefined;
+  const effectiveStyle: CitationStyle =
+    nativeBibStyle === 'apa' ? 'apa' : nativeBibStyle === 'abnt.csl' ? 'abnt' : style;
+  const isApa = effectiveStyle === 'apa';
+
   const body = orderedSections
     .map((sec) => {
-      const rendered = renderTextWithCitationStyle(
-        sec.content,
-        project.references,
-        style,
-        new Map(numericOrder)
-      );
-      const heading = formatSectionHeading(sec.title, sec.order, style);
-      const headingBlock = styleMeta.centeredLevel1
-        ? `#align(center)[= ${escapeTypst(heading)}]`
-        : `= ${escapeTypst(heading)}`;
-      return `${headingBlock}\n\n${markdownToTypstBody(rendered) || '// Section in progress'}`;
+      const rendered = nativeBibStyle
+        ? sec.content
+        : renderTextWithCitationStyle(
+            sec.content,
+            project.references,
+            style,
+            new Map(numericOrder)
+          );
+      const heading = formatSectionHeading(sec.title, sec.order, effectiveStyle);
+      return `= ${escapeTypst(heading)}\n\n${markdownToTypstBody(rendered, effectiveStyle, nativeRefKeys) || '// Section in progress'}`;
     })
     .join('\n\n');
 
@@ -420,45 +777,85 @@ export function exportProjectToTypst(
   const refsForBib = citedRefs.length > 0 ? citedRefs : project.references;
   const formattedRefs = formatBibliographyList(refsForBib, style, numericOrder);
 
-  const isApa = style === 'apa';
   const pageHeader = isApa
     ? 'header: align(right)[#context counter(page).display()], numbering: none'
     : 'numbering: "1"';
+  const leadingValue =
+    cfg?.lineSpacing === 2.0
+      ? '1.5em'
+      : cfg?.lineSpacing === 1.5
+        ? '0.95em'
+        : cfg?.lineSpacing === 1.0
+          ? '0.65em'
+          : isApa
+            ? '1.5em'
+            : '0.95em';
   const parRule = isApa
-    ? 'leading: 1.3em, justify: false, first-line-indent: (amount: 0.5in, all: true)'
-    : `leading: ${cfg?.lineSpacing === 2.0 ? '1.3em' : cfg?.lineSpacing === 1.5 ? '0.95em' : '0.65em'}, justify: true`;
+    ? `leading: ${leadingValue}, spacing: ${leadingValue}, justify: false, first-line-indent: (amount: 0.5in, all: true)`
+    : `leading: ${leadingValue}, justify: true`;
+
+  const fontSizePt = cfg?.fontSizePt ?? 12;
+  const headingRules = isApa
+    ? [
+        `#show heading.where(level: 1): it => { set align(center); set text(weight: "bold", size: ${fontSizePt}pt); block(above: 1.5em, below: 1em)[#it.body] }`,
+        `#show heading.where(level: 2): it => { set align(left); set text(weight: "bold", size: ${fontSizePt}pt); block(above: 1.5em, below: 1em)[#it.body] }`,
+        `#show heading.where(level: 3): it => { set align(left); set text(weight: "bold", style: "italic", size: ${fontSizePt}pt); block(above: 1.5em, below: 1em)[#it.body] }`
+      ]
+    : styleMeta.centeredLevel1
+      ? ['#show heading.where(level: 1): set align(center)']
+      : [];
+
+  const titleText =
+    isApa && cfg?.subtitle?.trim()
+      ? `${project.title}: ${cfg.subtitle.trim()}`
+      : project.title;
+
+  const validAuthors = (cfg?.authors ?? []).filter((a) => a.name.trim().length > 0);
+  const abstractLabel =
+    langCode === 'pt' ? 'Resumo' : langCode === 'es' ? 'Resumen' : 'Abstract';
+  const keywordsLabel =
+    langCode === 'pt' ? 'Palavras-chave' : langCode === 'es' ? 'Palabras clave' : 'Keywords';
+  const hasAbstract = Boolean(cfg?.abstractText?.trim());
+  const hasKeywords = Boolean(cfg?.keywords?.trim());
 
   return [
     `#set page(paper: "${paper}", flipped: ${cfg?.orientation === 'landscape'}, margin: ${marginBlock}, columns: ${cfg?.columns ?? 1}, ${pageHeader})`,
-    `#set text(font: ${font}, size: ${cfg?.fontSizePt ?? 12}pt, lang: "${langCode}")`,
+    `#set text(font: ${font}, size: ${fontSizePt}pt, lang: "${langCode}")`,
+    ...headingRules,
     `#set par(${parRule})`,
     '',
     `#align(center)[`,
-    `  #text(size: 1.45em, weight: "bold")[${escapeTypst(project.title)}]`,
-    ...(cfg?.subtitle?.trim()
+    `  #text(size: ${isApa ? `${fontSizePt}pt` : '1.45em'}, weight: "bold")[${escapeTypst(titleText)}]`,
+    ...(!isApa && cfg?.subtitle?.trim()
       ? [`  \\ #text(size: 1.08em, style: "italic")[${escapeTypst(cfg.subtitle.trim())}]`]
       : []),
-    ...(cfg && cfg.authors.length > 0
+    ...(validAuthors.length > 0
       ? [
-          `  \\ #text(size: 0.95em)[${escapeTypst(
-            cfg.authors
+          `  \\ #text(size: ${isApa ? `${fontSizePt}pt` : '0.95em'})[${escapeTypst(
+            validAuthors
               .map(
                 (a) =>
-                  `${a.name}${a.corresponding ? '*' : ''}${a.affiliation ? ` (${a.affiliation})` : ''}`
+                  `${a.name.trim()}${!isApa && a.corresponding ? '*' : ''}${a.affiliation?.trim() ? ` (${a.affiliation.trim()})` : ''}${a.email?.trim() ? ` — ${a.email.trim()}` : ''}`
               )
               .join(' • ')
           )}]`
         ]
       : []),
-    ...(cfg?.dateText?.trim() ? [`  \\ #text(size: 0.9em)[${escapeTypst(cfg.dateText.trim())}]`] : []),
+    ...(cfg?.dateText?.trim()
+      ? [`  \\ #text(size: ${isApa ? `${fontSizePt}pt` : '0.9em'})[${escapeTypst(cfg.dateText.trim())}]`]
+      : []),
     `]`,
     '',
-    ...(cfg?.abstractText?.trim()
+    ...(hasAbstract || hasKeywords
       ? [
           `#block(inset: 10pt, stroke: (left: 2pt + luma(160)))[`,
-          `  *Abstract:* ${escapeTypst(cfg.abstractText.trim())}`,
-          ...(cfg.keywords?.trim()
-            ? [`  \\ *Keywords:* ${escapeTypst(cfg.keywords.trim())}`]
+          ...(hasAbstract
+            ? [`  *${abstractLabel}:* ${escapeTypst(cfg!.abstractText!.trim())}`]
+            : []),
+          ...(hasKeywords
+            ? [
+                `  ${hasAbstract ? '\\ ' : ''}*${keywordsLabel}:* ${escapeTypst(cfg!.keywords!.trim())}`
+              ]
             : []),
           `]`,
           ''
@@ -466,21 +863,25 @@ export function exportProjectToTypst(
       : []),
     ...(cfg?.includeToc ? ['#outline()', ''] : []),
     body,
-    ...(formattedRefs.length > 0
+    ...(nativeBibStyle
       ? [
           '',
-          ...(style === 'apa' || style === 'abnt' ? ['#pagebreak()', ''] : []),
-          styleMeta.centeredLevel1
-            ? `#align(center)[= ${escapeTypst(styleMeta.bibliographyHeading)}]`
-            : `= ${escapeTypst(styleMeta.bibliographyHeading)}`,
-          '',
-          ...formattedRefs.map((entry) =>
-            isApa
-              ? `#block(below: 8pt)[#par(first-line-indent: 0pt, hanging-indent: 0.5in)[${escapeTypst(entry)}]]`
-              : `#block(below: 8pt)[${escapeTypst(entry)}]`
-          )
+          ...(effectiveStyle === 'apa' || effectiveStyle === 'abnt' ? ['#pagebreak()', ''] : []),
+          `#bibliography("trama-references.bib", style: "${nativeBibStyle}")`
         ]
-      : []),
+      : formattedRefs.length > 0
+        ? [
+            '',
+            ...(effectiveStyle === 'apa' || style === 'abnt' ? ['#pagebreak()', ''] : []),
+            `= ${escapeTypst(styleMeta.bibliographyHeading)}`,
+            '',
+            ...formattedRefs.map((entry) =>
+              isApa
+                ? `#block(inset: (left: 0.5in), outset: (left: 0pt), below: 1em)[#set par(first-line-indent: -0.5in, leading: ${leadingValue}, spacing: ${leadingValue})\n${escapeTypst(entry)}]`
+                : `#block(below: 8pt)[${escapeTypst(entry)}]`
+            )
+          ]
+        : []),
     ''
   ].join('\n');
 }

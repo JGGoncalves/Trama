@@ -1,5 +1,9 @@
+use hayagriva::archive::{locales as hayagriva_locales, ArchivedStyle};
+use hayagriva::citationberg::{IndependentStyle, LocaleCode, Style};
+use hayagriva::io::{from_biblatex_str, to_yaml_str};
+use hayagriva::{BibliographyDriver, BibliographyRequest, CitationItem, CitationRequest};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -495,27 +499,28 @@ fn export_via_pandoc(
     })
 }
 
-#[tauri::command]
-fn compile_typst_to_pdf(
-    app: tauri::AppHandle,
-    typ_content: String,
-    default_name: String,
-) -> Result<PandocExportResult, String> {
+const ABNT_CSL: &str = include_str!("../resources/abnt.csl");
+
+fn compile_typst_workspace(
+    app: &tauri::AppHandle,
+    typ_content: &str,
+    bib_content: &str,
+) -> Result<Result<PathBuf, String>, String> {
     let Some((_, typst_bin)) = find_binary(&["typst"]) else {
-        return Ok(PandocExportResult {
-            ok: false,
-            saved_path: None,
-            message: "Typst binary not found.".to_string(),
-        });
+        return Ok(Err("Typst binary not found.".to_string()));
     };
 
-    let ws = workspace_dir(&app)?;
+    let ws = workspace_dir(app)?;
     let editor_dir = ws.join("editor");
     fs::create_dir_all(&editor_dir).map_err(|e| format!("Failed to create editor dir: {e}"))?;
 
     let typ_path = editor_dir.join("trama-manuscript.typ");
+    let bib_path = editor_dir.join("trama-references.bib");
+    let abnt_csl_path = editor_dir.join("abnt.csl");
     let pdf_path = editor_dir.join("trama-typst-output.pdf");
     fs::write(&typ_path, typ_content).map_err(|e| format!("Failed to write .typ: {e}"))?;
+    fs::write(&bib_path, bib_content).map_err(|e| format!("Failed to write .bib: {e}"))?;
+    fs::write(&abnt_csl_path, ABNT_CSL).map_err(|e| format!("Failed to write abnt.csl: {e}"))?;
 
     let output = Command::new(&typst_bin)
         .current_dir(&editor_dir)
@@ -525,15 +530,217 @@ fn compile_typst_to_pdf(
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
+        return Ok(Err(format!(
+            "Typst compile failed: {}",
+            stderr.lines().take(5).collect::<Vec<_>>().join(" ")
+        )));
+    }
+
+    Ok(Ok(pdf_path))
+}
+
+#[derive(serde::Serialize)]
+struct HayagrivaFormatResult {
+    ok: bool,
+    bibliography: Vec<String>,
+    inline_citations: HashMap<String, String>,
+    yaml: Option<String>,
+    message: String,
+}
+
+#[tauri::command]
+fn format_bibliography_hayagriva(
+    bib_content: String,
+    style_id: String,
+    cite_keys: Vec<String>,
+    locale: Option<String>,
+) -> Result<HayagrivaFormatResult, String> {
+    if bib_content.trim().is_empty() {
+        return Ok(HayagrivaFormatResult {
+            ok: true,
+            bibliography: Vec::new(),
+            inline_citations: HashMap::new(),
+            yaml: Some(String::new()),
+            message: "No references to format.".to_string(),
+        });
+    }
+
+    let library = match from_biblatex_str(&bib_content) {
+        Ok(lib) => lib,
+        Err(errs) => {
+            let msg = errs
+                .into_iter()
+                .take(3)
+                .map(|e| format!("{e:?}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Ok(HayagrivaFormatResult {
+                ok: false,
+                bibliography: Vec::new(),
+                inline_citations: HashMap::new(),
+                yaml: None,
+                message: format!("BibLaTeX parse error: {msg}"),
+            });
+        }
+    };
+
+    let yaml = to_yaml_str(&library).ok();
+
+    let style = if style_id.trim().is_empty() || style_id.trim() == "abnt.csl" {
+        IndependentStyle::from_xml(ABNT_CSL)
+            .map_err(|e| format!("Failed to parse bundled abnt.csl: {e:?}"))?
+    } else if let Some(archived) = ArchivedStyle::by_name(style_id.trim()) {
+        match archived.get() {
+            Style::Independent(indep) => indep,
+            Style::Dependent(_) => {
+                return Ok(HayagrivaFormatResult {
+                    ok: false,
+                    bibliography: Vec::new(),
+                    inline_citations: HashMap::new(),
+                    yaml,
+                    message: format!("Style '{style_id}' is dependent and cannot be used directly."),
+                });
+            }
+        }
+    } else {
+        let Some(apa) = ArchivedStyle::by_name("apa") else {
+            return Err("Fallback APA style missing from Hayagriva archive.".to_string());
+        };
+        match apa.get() {
+            Style::Independent(indep) => indep,
+            Style::Dependent(_) => return Err("Archived APA style is dependent.".to_string()),
+        }
+    };
+
+    let all_locales = hayagriva_locales();
+    let locale_code = locale.and_then(|l| {
+        let t = l.trim();
+        if t.is_empty() {
+            None
+        } else {
+            Some(LocaleCode(t.to_string()))
+        }
+    });
+
+    let mut target_keys: Vec<String> = Vec::new();
+    let mut driver = BibliographyDriver::new();
+
+    if cite_keys.is_empty() {
+        for entry in library.iter() {
+            target_keys.push(entry.key().to_string());
+            driver.citation(CitationRequest::new(
+                vec![CitationItem::with_entry(entry)],
+                &style,
+                locale_code.clone(),
+                &all_locales,
+                None,
+            ));
+        }
+    } else {
+        for key in &cite_keys {
+            if let Some(entry) = library.get(key) {
+                target_keys.push(key.clone());
+                driver.citation(CitationRequest::new(
+                    vec![CitationItem::with_entry(entry)],
+                    &style,
+                    locale_code.clone(),
+                    &all_locales,
+                    None,
+                ));
+            }
+        }
+    }
+
+    let rendered = driver.finish(BibliographyRequest::new(&style, locale_code, &all_locales));
+
+    let mut inline_citations = HashMap::new();
+    for (idx, cite_res) in rendered.citations.iter().enumerate() {
+        if let Some(key) = target_keys.get(idx) {
+            inline_citations.insert(key.clone(), format!("{:#}", cite_res.citation));
+        }
+    }
+
+    let bibliography = rendered
+        .bibliography
+        .map(|b| {
+            b.items
+                .into_iter()
+                .map(|row| {
+                    let prefix = row
+                        .first_field
+                        .map(|f| format!("{f:#} "))
+                        .unwrap_or_default();
+                    format!("{prefix}{:#}", row.content)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(HayagrivaFormatResult {
+        ok: true,
+        bibliography,
+        inline_citations,
+        yaml,
+        message: format!("Formatted {} reference(s) via Hayagriva.", library.len()),
+    })
+}
+
+#[tauri::command]
+fn preview_typst_pdf(
+    app: tauri::AppHandle,
+    typ_content: String,
+    bib_content: String,
+) -> Result<PandocExportResult, String> {
+    let pdf_path = match compile_typst_workspace(&app, &typ_content, &bib_content)? {
+        Ok(p) => p,
+        Err(msg) => {
+            return Ok(PandocExportResult {
+                ok: false,
+                saved_path: None,
+                message: msg,
+            });
+        }
+    };
+
+    #[cfg(target_os = "macos")]
+    let status = Command::new("open").arg(&pdf_path).status();
+    #[cfg(target_os = "windows")]
+    let status = Command::new("explorer").arg(&pdf_path).status();
+    #[cfg(target_os = "linux")]
+    let status = Command::new("xdg-open").arg(&pdf_path).status();
+
+    let status = status.map_err(|e| format!("Failed to open PDF preview: {e}"))?;
+    if !status.success() {
         return Ok(PandocExportResult {
             ok: false,
             saved_path: None,
-            message: format!(
-                "Typst compile failed: {}",
-                stderr.lines().take(5).collect::<Vec<_>>().join(" ")
-            ),
+            message: format!("System PDF viewer returned exit code {:?}.", status.code()),
         });
     }
+    Ok(PandocExportResult {
+        ok: true,
+        saved_path: Some(pdf_path.to_string_lossy().to_string()),
+        message: "Opened Typst PDF preview.".to_string(),
+    })
+}
+
+#[tauri::command]
+fn compile_typst_to_pdf(
+    app: tauri::AppHandle,
+    typ_content: String,
+    bib_content: String,
+    default_name: String,
+) -> Result<PandocExportResult, String> {
+    let pdf_path = match compile_typst_workspace(&app, &typ_content, &bib_content)? {
+        Ok(p) => p,
+        Err(msg) => {
+            return Ok(PandocExportResult {
+                ok: false,
+                saved_path: None,
+                message: msg,
+            });
+        }
+    };
 
     let bytes = fs::read(&pdf_path).map_err(|e| format!("Failed to read typst PDF: {e}"))?;
     let saved_path = save_file_with_dialog(default_name, bytes)?;
@@ -810,7 +1017,9 @@ pub fn run() {
             print_current_window,
             get_publishing_engines,
             export_via_pandoc,
-            compile_typst_to_pdf
+            compile_typst_to_pdf,
+            preview_typst_pdf,
+            format_bibliography_hayagriva
         ])
         .run(tauri::generate_context!())
         .expect("error while running Trama desktop application");

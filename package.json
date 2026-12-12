@@ -1,6 +1,6 @@
 {
   "name": "trama",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -16,7 +16,8 @@
     "lucide-react": "^0.475.0",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "react-pdf-highlighter-extended": "^8.1.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0",

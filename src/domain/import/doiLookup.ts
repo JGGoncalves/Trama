@@ -72,6 +72,31 @@ export function mapCrossrefWorkToReference(work: CrossrefWorkLike): Reference {
   });
 }
 
+export async function fetchUnpaywallPdfUrl(
+  rawDoi: string,
+  fetchFn: typeof fetch = fetch
+): Promise<string | undefined> {
+  const doi = normalizeDoi(rawDoi);
+  if (!doi || !doi.startsWith('10.')) return undefined;
+  try {
+    const url = `https://api.unpaywall.org/v2/${encodeURIComponent(doi)}?email=trama-app@users.noreply.github.com`;
+    const res = await fetchFn(url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) return undefined;
+    const data = (await res.json()) as {
+      best_oa_location?: { url_for_pdf?: string | null; url?: string | null } | null;
+      oa_locations?: Array<{ url_for_pdf?: string | null; url?: string | null }>;
+    };
+    const pdfUrl =
+      data.best_oa_location?.url_for_pdf ??
+      data.oa_locations?.find((loc) => loc.url_for_pdf)?.url_for_pdf ??
+      data.best_oa_location?.url ??
+      undefined;
+    return pdfUrl || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function fetchReferenceByDoi(
   rawDoi: string,
   fetchFn: typeof fetch = fetch
@@ -95,5 +120,12 @@ export async function fetchReferenceByDoi(
     throw new Error('Unexpected response from Crossref API.');
   }
 
-  return mapCrossrefWorkToReference(json.message);
+  const ref = mapCrossrefWorkToReference(json.message);
+  if (!ref.pdfUrl) {
+    const oaPdf = await fetchUnpaywallPdfUrl(doi, fetchFn);
+    if (oaPdf) {
+      return { ...ref, pdfUrl: oaPdf };
+    }
+  }
+  return ref;
 }
