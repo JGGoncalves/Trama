@@ -57,7 +57,7 @@ export function validateProjectStructure(project: ResearchProject): ValidationIs
   const cardIds = new Set(project.noteCards.map((c) => c.id));
 
   for (const card of project.noteCards) {
-    if (!refIds.has(card.referenceId)) {
+    if (card.referenceId && !refIds.has(card.referenceId)) {
       issues.push({
         severity: 'error',
         field: `noteCards.${card.id}`,

@@ -75,12 +75,16 @@ export async function saveImageAsset(file: File): Promise<string> {
 
   try {
     const db = await openAssetDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(record);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error('Failed to store image asset'));
-    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put(record);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('Failed to store image asset'));
+      });
+    } finally {
+      db.close();
+    }
   } catch {
     memoryFallback.set(assetId, record);
   }
@@ -103,16 +107,20 @@ export async function resolveImageAssetUrl(src: string): Promise<string> {
 
   try {
     const db = await openAssetDb();
-    const record = await new Promise<StoredImageRecord | undefined>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).get(assetId);
-      req.onsuccess = () => resolve(req.result as StoredImageRecord | undefined);
-      req.onerror = () => reject(req.error ?? new Error('Failed to read image asset'));
-    });
-    if (record) {
-      const url = URL.createObjectURL(new Blob([record.data], { type: record.mimeType }));
-      objectUrlCache.set(assetId, url);
-      return url;
+    try {
+      const record = await new Promise<StoredImageRecord | undefined>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).get(assetId);
+        req.onsuccess = () => resolve(req.result as StoredImageRecord | undefined);
+        req.onerror = () => reject(req.error ?? new Error('Failed to read image asset'));
+      });
+      if (record) {
+        const url = URL.createObjectURL(new Blob([record.data], { type: record.mimeType }));
+        objectUrlCache.set(assetId, url);
+        return url;
+      }
+    } finally {
+      db.close();
     }
   } catch {
     const mem = memoryFallback.get(assetId);
@@ -124,13 +132,17 @@ export async function resolveImageAssetUrl(src: string): Promise<string> {
   }
 
   if (isTauriDesktop()) {
-    const desktopBytes = await readDesktopImageAsset(assetId);
-    if (desktopBytes) {
-      const url = URL.createObjectURL(
-        new Blob([desktopBytes], { type: inferMimeFromName(assetId) })
-      );
-      objectUrlCache.set(assetId, url);
-      return url;
+    try {
+      const desktopBytes = await readDesktopImageAsset(assetId);
+      if (desktopBytes) {
+        const url = URL.createObjectURL(
+          new Blob([desktopBytes], { type: inferMimeFromName(assetId) })
+        );
+        objectUrlCache.set(assetId, url);
+        return url;
+      }
+    } catch {
+      // Asset missing in workspace
     }
   }
 
@@ -146,14 +158,18 @@ export async function readImageAssetBytes(
 
   try {
     const db = await openAssetDb();
-    const record = await new Promise<StoredImageRecord | undefined>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).get(assetId);
-      req.onsuccess = () => resolve(req.result as StoredImageRecord | undefined);
-      req.onerror = () => reject(req.error ?? new Error('Failed to read image asset'));
-    });
-    if (record) {
-      return { fileName: assetId, mimeType: record.mimeType, bytes: new Uint8Array(record.data) };
+    try {
+      const record = await new Promise<StoredImageRecord | undefined>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).get(assetId);
+        req.onsuccess = () => resolve(req.result as StoredImageRecord | undefined);
+        req.onerror = () => reject(req.error ?? new Error('Failed to read image asset'));
+      });
+      if (record) {
+        return { fileName: assetId, mimeType: record.mimeType, bytes: new Uint8Array(record.data) };
+      }
+    } finally {
+      db.close();
     }
   } catch {
     const mem = memoryFallback.get(assetId);
@@ -163,9 +179,13 @@ export async function readImageAssetBytes(
   }
 
   if (isTauriDesktop()) {
-    const desktopBytes = await readDesktopImageAsset(assetId);
-    if (desktopBytes) {
-      return { fileName: assetId, mimeType, bytes: new Uint8Array(desktopBytes) };
+    try {
+      const desktopBytes = await readDesktopImageAsset(assetId);
+      if (desktopBytes) {
+        return { fileName: assetId, mimeType, bytes: new Uint8Array(desktopBytes) };
+      }
+    } catch {
+      return null;
     }
   }
 

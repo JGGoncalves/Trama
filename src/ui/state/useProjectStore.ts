@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { setDesktopActiveProject } from '../../data/adapters/desktopBridge';
+import {
+  deleteDesktopWorkspaceFolder,
+  getTauriBridge,
+  renameDesktopWorkspaceFolder,
+  setDesktopActiveProject
+} from '../../data/adapters/desktopBridge';
 import {
   createId,
   createProjectFromTemplate,
@@ -18,12 +23,32 @@ import {
   type ObsidianImportResult,
   type ObsidianMarkdownFile
 } from '../../domain/import/obsidianImporter';
-import { getTauriBridge } from '../../data/adapters/desktopBridge';
 import { LocalStorageAdapter } from '../../data/adapters/localStorageAdapter';
 import { TauriFileAdapter } from '../../data/adapters/tauriAdapter';
 import { ProjectRepository } from '../../data/repository/projectRepository';
 import { importLaTeXToProject } from '../../domain/import/latexImporter';
 import { createOpenAccessSampleProject } from '../../data/seed/openAccessSampleProject';
+
+const WORKSPACE_INDEX_KEY = 'trama.workspaces.index.v1';
+
+function readWorkspaceIndex(): Array<{ id: string; title: string }> {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_INDEX_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is { id: string; title: string } =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof (item as { id?: unknown }).id === 'string' &&
+        typeof (item as { title?: unknown }).title === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
 
 export function useProjectStore() {
   const repository = useMemo(() => {
@@ -33,8 +58,10 @@ export function useProjectStore() {
   }, []);
   const [project, setProject] = useState<ResearchProject | null>(null);
   const projectRef = useRef<ResearchProject | null>(null);
+  const mutationQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const [workspaces, setWorkspaces] = useState<Array<{ id: string; title: string }>>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const commitProject = useCallback((next: ResearchProject) => {
     projectRef.current = next;
@@ -47,122 +74,183 @@ export function useProjectStore() {
 
   const syncWorkspaceIndex = useCallback((proj: ResearchProject) => {
     if (typeof window === 'undefined' || !window.localStorage) return;
-    const indexKey = 'trama.workspaces.index.v1';
-    const raw = window.localStorage.getItem(indexKey);
-    const list: Array<{ id: string; title: string }> = raw ? (JSON.parse(raw) as Array<{ id: string; title: string }>) : [];
-    const filtered = list.filter((w) => w.id !== proj.id);
-    const next = [{ id: proj.id, title: proj.title }, ...filtered];
-    window.localStorage.setItem(indexKey, JSON.stringify(next));
-    window.localStorage.setItem(`trama.workspace.${proj.id}`, JSON.stringify(proj));
-    setWorkspaces(next);
+    try {
+      const list = readWorkspaceIndex();
+      const filtered = list.filter((w) => w.id !== proj.id);
+      const next = [{ id: proj.id, title: proj.title }, ...filtered];
+      window.localStorage.setItem(WORKSPACE_INDEX_KEY, JSON.stringify(next));
+      window.localStorage.setItem(`trama.workspace.${proj.id}`, JSON.stringify(proj));
+      setWorkspaces(next);
+    } catch {
+      // Ignore QuotaExceededError so in-memory/Tauri disk state stays intact
+    }
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    repository.loadOrSeed().then(async (loaded) => {
-      if (!active) return;
+  /**
+   * Serializes state-to-storage mutations so concurrent or sequential writes
+   * always operate on the latest committed projectRef.current without stale closures.
+   */
+  const runMutation = useCallback(
+    <T,>(task: (current: ResearchProject) => Promise<{ updated: ResearchProject; result: T }>): Promise<T | undefined> => {
+      const nextPromise = mutationQueueRef.current
+        .catch(() => undefined)
+        .then(async () => {
+          const current = projectRef.current;
+          if (!current) return undefined;
+          const { updated, result } = await task(current);
+          commitProject(updated);
+          syncWorkspaceIndex(updated);
+          return result;
+        });
+      mutationQueueRef.current = nextPromise;
+      return nextPromise;
+    },
+    [commitProject, syncWorkspaceIndex]
+  );
+
+  const loadInitialWorkspace = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const loaded = await repository.loadOrSeed();
       if (typeof window !== 'undefined' && window.localStorage) {
-        const rawIndex = window.localStorage.getItem('trama.workspaces.index.v1');
-        const savedList: Array<{ id: string; title: string }> = rawIndex
-          ? (JSON.parse(rawIndex) as Array<{ id: string; title: string }>)
-          : [];
+        const savedList = readWorkspaceIndex();
         if (
           savedList.length > 0 &&
-          loaded.id === 'proj_trama_seed' &&
-          !savedList.some((w) => w.id === 'proj_trama_seed')
+          loaded.id === 'proj_trama_mvp' &&
+          !savedList.some((w) => w.id === 'proj_trama_mvp')
         ) {
           const firstRaw = window.localStorage.getItem(`trama.workspace.${savedList[0]!.id}`);
           if (firstRaw) {
-            await setDesktopActiveProject(savedList[0]!.title);
-            const restored = await repository.importJsonBackup(firstRaw);
-            if (active) {
+            try {
+              await setDesktopActiveProject(savedList[0]!.title);
+              const restored = await repository.importJsonBackup(firstRaw);
               commitProject(restored);
               syncWorkspaceIndex(restored);
               setLoading(false);
+              return;
+            } catch {
+              // Fall back to loaded project if cached workspace JSON is corrupted
             }
-            return;
           }
         }
       }
-      if (active) {
-        commitProject(loaded);
-        syncWorkspaceIndex(loaded);
-        setLoading(false);
-      }
+      commitProject(loaded);
+      syncWorkspaceIndex(loaded);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to load workspace.');
+    } finally {
+      setLoading(false);
+    }
+  }, [repository, commitProject, syncWorkspaceIndex]);
+
+  useEffect(() => {
+    let active = true;
+    loadInitialWorkspace().catch(() => {
+      if (active) setLoading(false);
     });
     return () => {
       active = false;
     };
-  }, [repository, syncWorkspaceIndex]);
+  }, [loadInitialWorkspace]);
 
   const addReference = useCallback(
     async (input: CreateReferenceInput) => {
-      if (!project) return;
-      setProject(await repository.addReference(project, input));
+      await runMutation(async (current) => ({
+        updated: await repository.addReference(current, input),
+        result: undefined
+      }));
     },
-    [project, repository]
+    [repository, runMutation]
   );
 
   const addExistingReference = useCallback(
-    async (ref: Reference) => {
-      if (!project) return;
-      setProject(await repository.addExistingReference(project, ref));
+    async (ref: Reference): Promise<Reference | undefined> => {
+      return runMutation(async (current) => {
+        const updated = await repository.addExistingReference(current, ref);
+        return { updated, result: updated.references[0] };
+      });
     },
-    [project, repository]
+    [repository, runMutation]
+  );
+
+  const addReferencesBatch = useCallback(
+    async (candidates: Reference[]) => {
+      const res = await runMutation(async (current) => {
+        const batch = await repository.addReferencesBatch(current, candidates);
+        return {
+          updated: batch.project,
+          result: { addedCount: batch.added.length, skippedDuplicates: batch.skippedDuplicates }
+        };
+      });
+      return res ?? { addedCount: 0, skippedDuplicates: [] };
+    },
+    [repository, runMutation]
   );
 
   const importBibTeX = useCallback(
     async (rawBib: string) => {
-      if (!project) {
-        return { addedCount: 0, skippedDuplicates: [], warnings: ['Projeto não carregado.'] };
-      }
-      const res = await repository.importBibTeX(project, rawBib);
-      setProject(res.project);
-      return {
-        addedCount: res.addedCount,
-        skippedDuplicates: res.skippedDuplicates,
-        warnings: res.warnings
-      };
+      const res = await runMutation(async (current) => {
+        const imported = await repository.importBibTeX(current, rawBib);
+        return {
+          updated: imported.project,
+          result: {
+            addedCount: imported.addedCount,
+            skippedDuplicates: imported.skippedDuplicates,
+            warnings: imported.warnings
+          }
+        };
+      });
+      return (
+        res ?? { addedCount: 0, skippedDuplicates: [], warnings: ['Projeto não carregado.'] }
+      );
     },
-    [project, repository]
+    [repository, runMutation]
   );
 
   const removeReference = useCallback(
     async (referenceId: string) => {
-      if (!project) return;
-      setProject(await repository.removeReference(project, referenceId));
+      await runMutation(async (current) => ({
+        updated: await repository.removeReference(current, referenceId),
+        result: undefined
+      }));
     },
-    [project, repository]
+    [repository, runMutation]
   );
 
   const addNoteCard = useCallback(
     async (input: CreateNoteCardInput) => {
-      if (!project) return;
-      const updated = await repository.addNoteCard(project, input);
-      setProject(updated);
-      return updated;
+      return runMutation(async (current) => {
+        const updated = await repository.addNoteCard(current, input);
+        return { updated, result: updated };
+      });
     },
-    [project, repository]
+    [repository, runMutation]
   );
 
   const addNoteCardAndCiteInSection = useCallback(
     async (input: CreateNoteCardInput, sectionId: string, citationMarker: string) => {
-      if (!project) return;
-      setProject(
-        await repository.addNoteCardAndCiteInSection(project, input, sectionId, citationMarker)
-      );
+      await runMutation(async (current) => ({
+        updated: await repository.addNoteCardAndCiteInSection(
+          current,
+          input,
+          sectionId,
+          citationMarker
+        ),
+        result: undefined
+      }));
     },
-    [project, repository]
+    [repository, runMutation]
   );
 
   const citeExistingCardInSection = useCallback(
     async (card: NoteCard, sectionId: string, citationMarker: string) => {
-      if (!project) return;
-      setProject(
-        await repository.citeExistingCardInSection(project, card, sectionId, citationMarker)
-      );
+      await runMutation(async (current) => ({
+        updated: await repository.citeExistingCardInSection(current, card, sectionId, citationMarker),
+        result: undefined
+      }));
     },
-    [project, repository]
+    [repository, runMutation]
   );
 
   const updateNoteCard = useCallback(
@@ -177,113 +265,119 @@ export function useProjectStore() {
         concepts?: string[];
       }
     ) => {
-      if (!project) return;
-      setProject(await repository.updateNoteCard(project, noteCardId, patch));
+      await runMutation(async (current) => ({
+        updated: await repository.updateNoteCard(current, noteCardId, patch),
+        result: undefined
+      }));
     },
-    [project, repository]
+    [repository, runMutation]
   );
 
   const removeNoteCard = useCallback(
     async (noteCardId: string) => {
-      if (!project) return;
-      setProject(await repository.removeNoteCard(project, noteCardId));
+      await runMutation(async (current) => ({
+        updated: await repository.removeNoteCard(current, noteCardId),
+        result: undefined
+      }));
     },
-    [project, repository]
+    [repository, runMutation]
   );
 
   const addSection = useCallback(
     async (title: string) => {
-      if (!project) return;
-      setProject(await repository.addSection(project, title));
+      await runMutation(async (current) => ({
+        updated: await repository.addSection(current, title),
+        result: undefined
+      }));
     },
-    [project, repository]
+    [repository, runMutation]
   );
 
   const updateSectionContent = useCallback(
     async (sectionId: string, content: string, title?: string) => {
-      const current = projectRef.current;
-      if (!current) return;
-      const updated = await repository.updateSectionContent(current, sectionId, content, title);
-      commitProject(updated);
-      syncWorkspaceIndex(updated);
+      await runMutation(async (current) => ({
+        updated: await repository.updateSectionContent(current, sectionId, content, title),
+        result: undefined
+      }));
     },
-    [repository, commitProject, syncWorkspaceIndex]
+    [repository, runMutation]
   );
 
   const reorderSection = useCallback(
     async (sectionId: string, direction: 'up' | 'down') => {
-      const current = projectRef.current;
-      if (!current) return;
-      const updated = await repository.reorderSection(current, sectionId, direction);
-      commitProject(updated);
-      syncWorkspaceIndex(updated);
+      await runMutation(async (current) => ({
+        updated: await repository.reorderSection(current, sectionId, direction),
+        result: undefined
+      }));
     },
-    [repository, commitProject, syncWorkspaceIndex]
+    [repository, runMutation]
   );
 
   const linkCitationToSection = useCallback(
     async (sectionId: string, referenceId: string, noteCardId?: string) => {
-      const current = projectRef.current;
-      if (!current) return;
-      const updated = await repository.linkCitationToSection(current, sectionId, referenceId, noteCardId);
-      commitProject(updated);
-      syncWorkspaceIndex(updated);
+      await runMutation(async (current) => ({
+        updated: await repository.linkCitationToSection(current, sectionId, referenceId, noteCardId),
+        result: undefined
+      }));
     },
-    [repository, commitProject, syncWorkspaceIndex]
+    [repository, runMutation]
   );
 
   const unlinkCitationFromSection = useCallback(
     async (sectionId: string, linkId: string) => {
-      const current = projectRef.current;
-      if (!current) return;
-      const updated = await repository.unlinkCitationFromSection(current, sectionId, linkId);
-      commitProject(updated);
-      syncWorkspaceIndex(updated);
+      await runMutation(async (current) => ({
+        updated: await repository.unlinkCitationFromSection(current, sectionId, linkId),
+        result: undefined
+      }));
     },
-    [repository, commitProject, syncWorkspaceIndex]
+    [repository, runMutation]
   );
 
   const updateReference = useCallback(
     async (referenceId: string, patch: Partial<CreateReferenceInput>) => {
-      const current = projectRef.current;
-      if (!current) return;
-      const updated = await repository.updateReference(current, referenceId, patch);
-      commitProject(updated);
-      syncWorkspaceIndex(updated);
+      await runMutation(async (current) => ({
+        updated: await repository.updateReference(current, referenceId, patch),
+        result: undefined
+      }));
     },
-    [repository, commitProject, syncWorkspaceIndex]
+    [repository, runMutation]
   );
 
   const importObsidianFiles = useCallback(
     async (files: ObsidianMarkdownFile[]): Promise<ObsidianImportResult> => {
-      if (!project) {
-        return { importedCards: [], createdReferences: [], warnings: ['Projeto não carregado.'] };
-      }
-      const result = importObsidianMarkdownFiles(files, project.references);
-      const updated = await repository.save({
-        ...project,
-        references: [...result.createdReferences, ...project.references],
-        noteCards: [...result.importedCards, ...project.noteCards]
+      const res = await runMutation(async (current) => {
+        const result = importObsidianMarkdownFiles(files, current.references);
+        const updated = await repository.save({
+          ...current,
+          references: [...result.createdReferences, ...current.references],
+          noteCards: [...result.importedCards, ...current.noteCards]
+        });
+        return { updated, result };
       });
-      setProject(updated);
-      return result;
+      return res ?? { importedCards: [], createdReferences: [], warnings: ['Projeto não carregado.'] };
     },
-    [project, repository]
+    [repository, runMutation]
   );
 
   const importJsonBackup = useCallback(
     async (rawJson: string) => {
+      const parsed = JSON.parse(rawJson) as { title?: string };
+      if (parsed?.title) {
+        await setDesktopActiveProject(parsed.title);
+      }
       const loaded = await repository.importJsonBackup(rawJson);
-      setProject(loaded);
+      commitProject(loaded);
+      syncWorkspaceIndex(loaded);
     },
-    [repository]
+    [repository, commitProject, syncWorkspaceIndex]
   );
 
   const resetToSeed = useCallback(async () => {
+    await setDesktopActiveProject('Knowledge Management and Structured Academic Writing');
     const seeded = await repository.resetToSeed();
-    setProject(seeded);
+    commitProject(seeded);
     syncWorkspaceIndex(seeded);
-  }, [repository, syncWorkspaceIndex]);
+  }, [repository, commitProject, syncWorkspaceIndex]);
 
   const updateProjectMetadata = useCallback(
     async (
@@ -292,99 +386,103 @@ export function useProjectStore() {
       wordTarget?: number,
       documentConfig?: DocumentLayoutConfig
     ) => {
-      const current = projectRef.current;
-      if (!current) return;
-      const updated = await repository.updateProjectMetadata(
-        current,
-        title,
-        description,
-        wordTarget,
-        documentConfig
-      );
-      commitProject(updated);
-      syncWorkspaceIndex(updated);
+      await runMutation(async (current) => {
+        const nextTitle = title.trim() || current.title;
+        if (nextTitle !== current.title) {
+          await renameDesktopWorkspaceFolder(current.title, nextTitle);
+        }
+        const updated = await repository.updateProjectMetadata(
+          current,
+          nextTitle,
+          description,
+          wordTarget,
+          documentConfig
+        );
+        return { updated, result: undefined };
+      });
     },
-    [repository, commitProject, syncWorkspaceIndex]
+    [repository, runMutation]
   );
 
   const removeSection = useCallback(
     async (sectionId: string) => {
-      const current = projectRef.current;
-      if (!current) return;
-      const updated = await repository.removeSection(current, sectionId);
-      commitProject(updated);
-      syncWorkspaceIndex(updated);
+      await runMutation(async (current) => ({
+        updated: await repository.removeSection(current, sectionId),
+        result: undefined
+      }));
     },
-    [repository, commitProject, syncWorkspaceIndex]
+    [repository, runMutation]
   );
 
   const updateSectionWordTarget = useCallback(
     async (sectionId: string, wordTarget?: number) => {
-      const current = projectRef.current;
-      if (!current) return;
-      const updated = await repository.updateSectionWordTarget(current, sectionId, wordTarget);
-      commitProject(updated);
-      syncWorkspaceIndex(updated);
+      await runMutation(async (current) => ({
+        updated: await repository.updateSectionWordTarget(current, sectionId, wordTarget),
+        result: undefined
+      }));
     },
-    [repository, commitProject, syncWorkspaceIndex]
+    [repository, runMutation]
   );
 
   const mergeDuplicateReferences = useCallback(
     async (keepRefId: string, dropRefId: string) => {
-      const current = projectRef.current;
-      if (!current) return;
-      const updated = await repository.mergeDuplicateReferences(current, keepRefId, dropRefId);
-      commitProject(updated);
-      syncWorkspaceIndex(updated);
+      await runMutation(async (current) => ({
+        updated: await repository.mergeDuplicateReferences(current, keepRefId, dropRefId),
+        result: undefined
+      }));
     },
-    [repository, commitProject, syncWorkspaceIndex]
+    [repository, runMutation]
   );
 
   const restoreReferenceSnapshot = useCallback(
     async (ref: Reference, cards: NoteCard[]) => {
-      const current = projectRef.current;
-      if (!current) return;
-      const updated = await repository.restoreReferenceSnapshot(current, ref, cards);
-      commitProject(updated);
-      syncWorkspaceIndex(updated);
+      await runMutation(async (current) => ({
+        updated: await repository.restoreReferenceSnapshot(current, ref, cards),
+        result: undefined
+      }));
     },
-    [repository, commitProject, syncWorkspaceIndex]
+    [repository, runMutation]
   );
 
   const addNoteRelation = useCallback(
     async (sourceCardId: string, targetCardId: string, kind: NoteRelationKind) => {
-      if (!project) return;
-      const updated = await repository.addNoteRelation(project, sourceCardId, targetCardId, kind);
-      setProject(updated);
-      syncWorkspaceIndex(updated);
+      await runMutation(async (current) => ({
+        updated: await repository.addNoteRelation(current, sourceCardId, targetCardId, kind),
+        result: undefined
+      }));
     },
-    [project, repository, syncWorkspaceIndex]
+    [repository, runMutation]
   );
 
   const addSectionFromGraph = useCallback(
-    async (title: string, selectedCardIds: string[]) => {
-      if (!project) return;
-      const updated = await repository.addSectionFromGraph(project, title, selectedCardIds);
-      setProject(updated);
-      syncWorkspaceIndex(updated);
+    async (title: string, selectedCardIds: string[]): Promise<string | undefined> => {
+      return runMutation(async (current) => {
+        const updated = await repository.addSectionFromGraph(current, title, selectedCardIds);
+        const created = updated.sections[updated.sections.length - 1];
+        return { updated, result: created?.id };
+      });
     },
-    [project, repository, syncWorkspaceIndex]
+    [repository, runMutation]
   );
 
   const saveSectionRevision = useCallback(
     async (sectionId: string) => {
-      if (!project) return;
-      setProject(await repository.saveSectionRevision(project, sectionId));
+      await runMutation(async (current) => ({
+        updated: await repository.saveSectionRevision(current, sectionId),
+        result: undefined
+      }));
     },
-    [project, repository]
+    [repository, runMutation]
   );
 
   const restoreSectionRevision = useCallback(
     async (sectionId: string, revisionId: string) => {
-      if (!project) return;
-      setProject(await repository.restoreSectionRevision(project, sectionId, revisionId));
+      await runMutation(async (current) => ({
+        updated: await repository.restoreSectionRevision(current, sectionId, revisionId),
+        result: undefined
+      }));
     },
-    [project, repository]
+    [repository, runMutation]
   );
 
   useEffect(() => {
@@ -405,17 +503,27 @@ export function useProjectStore() {
       await setDesktopActiveProject(trimmed);
       const fresh = createProjectFromTemplate(trimmed, template);
       const saved = await repository.save(fresh);
-      setProject(saved);
+      commitProject(saved);
       syncWorkspaceIndex(saved);
     },
-    [repository, syncWorkspaceIndex, workspaces]
+    [repository, commitProject, syncWorkspaceIndex, workspaces]
   );
 
   const switchWorkspace = useCallback(
     async (projectId: string) => {
+      await mutationQueueRef.current.catch(() => undefined);
       if (typeof window === 'undefined' || !window.localStorage) return;
       const raw = window.localStorage.getItem(`trama.workspace.${projectId}`);
-      if (!raw) return;
+      if (!raw) {
+        const meta = workspaces.find((w) => w.id === projectId);
+        if (meta?.title) {
+          await setDesktopActiveProject(meta.title);
+          const loaded = await repository.loadOrSeed();
+          commitProject(loaded);
+          syncWorkspaceIndex(loaded);
+        }
+        return;
+      }
       try {
         const parsed = JSON.parse(raw) as { title?: string };
         if (parsed.title) {
@@ -425,20 +533,24 @@ export function useProjectStore() {
         // ignore parse error; importJsonBackup will handle validation
       }
       const loaded = await repository.importJsonBackup(raw);
-      setProject(loaded);
+      commitProject(loaded);
       syncWorkspaceIndex(loaded);
     },
-    [repository, syncWorkspaceIndex]
+    [repository, commitProject, syncWorkspaceIndex, workspaces]
   );
 
   const deleteWorkspace = useCallback(
     async (projectId: string) => {
       if (typeof window === 'undefined' || !window.localStorage) return;
       if (workspaces.length <= 1) return;
+      const targetMeta = workspaces.find((w) => w.id === projectId);
       window.localStorage.removeItem(`trama.workspace.${projectId}`);
       const next = workspaces.filter((w) => w.id !== projectId);
-      window.localStorage.setItem('trama.workspaces.index.v1', JSON.stringify(next));
+      window.localStorage.setItem(WORKSPACE_INDEX_KEY, JSON.stringify(next));
       setWorkspaces(next);
+      if (targetMeta?.title) {
+        await deleteDesktopWorkspaceFolder(targetMeta.title);
+      }
       if (projectRef.current?.id === projectId && next[0]) {
         await switchWorkspace(next[0].id);
       }
@@ -448,19 +560,18 @@ export function useProjectStore() {
 
   const importLaTeX = useCallback(
     async (rawTex: string) => {
-      const current = projectRef.current;
-      if (!current) return;
-      const parsed = importLaTeXToProject(rawTex);
-      const updated = await repository.save({
-        ...current,
-        title: parsed.title || current.title,
-        documentConfig: parsed.documentConfig,
-        sections: parsed.sections
+      await runMutation(async (current) => {
+        const parsed = importLaTeXToProject(rawTex);
+        const updated = await repository.save({
+          ...current,
+          title: parsed.title || current.title,
+          documentConfig: parsed.documentConfig,
+          sections: parsed.sections
+        });
+        return { updated, result: undefined };
       });
-      commitProject(updated);
-      syncWorkspaceIndex(updated);
     },
-    [repository, commitProject, syncWorkspaceIndex]
+    [repository, runMutation]
   );
 
   const loadSampleWorkspace = useCallback(
@@ -472,6 +583,12 @@ export function useProjectStore() {
         return;
       }
       const targetTitle = customTitle?.trim() || seed.title;
+      const duplicate = workspaces.some(
+        (w) => w.title.trim().toLowerCase() === targetTitle.toLowerCase()
+      );
+      if (duplicate) {
+        throw new Error(`A research project named "${targetTitle}" already exists.`);
+      }
       const sample: ResearchProject = {
         ...seed,
         id: customTitle?.trim() || existing ? createId('proj') : seed.id,
@@ -479,22 +596,25 @@ export function useProjectStore() {
       };
       await setDesktopActiveProject(sample.title);
       const saved = await repository.save(sample);
-      setProject(saved);
+      commitProject(saved);
       syncWorkspaceIndex(saved);
     },
-    [repository, syncWorkspaceIndex, workspaces, switchWorkspace]
+    [repository, commitProject, syncWorkspaceIndex, workspaces, switchWorkspace]
   );
 
   return {
     project,
     workspaces,
     loading,
+    loadError,
     repository,
+    reloadWorkspace: loadInitialWorkspace,
     addReference,
     updateReference,
     mergeDuplicateReferences,
     restoreReferenceSnapshot,
     addExistingReference,
+    addReferencesBatch,
     importBibTeX,
     removeReference,
     addNoteCard,

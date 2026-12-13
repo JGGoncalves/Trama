@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent
+} from 'react';
 import {
   AreaHighlight,
   MonitoredHighlightContainer,
@@ -118,17 +126,20 @@ function pdfPositionToScaled(pos: PdfHighlightPosition): ScaledPosition {
  * Resolves a legacy text note (without stored pdfPosition) into a ScaledPosition
  * on its target page so even seed notes render as real TextHighlights.
  */
-async function resolveTextToScaledPosition(
+async function resolveTextMatchesOnPage(
   doc: LoadedPdfDoc,
   pageNumber: number,
-  rawQuery: string
-): Promise<ScaledPosition | null> {
-  if (pageNumber < 1 || pageNumber > doc.numPages) return null;
+  rawQuery: string,
+  options: { minPartLength?: number; findAll?: boolean } = {}
+): Promise<ScaledPosition[]> {
+  if (pageNumber < 1 || pageNumber > doc.numPages) return [];
+  const minPartLength = options.minPartLength ?? 6;
+  const findAll = options.findAll ?? false;
   const parts = rawQuery
     .split(/\s*\[\.\.\.\]\s*/)
-    .map((p) => p.replace(/\s+/g, ' ').trim())
-    .filter((p) => p.length >= 6);
-  if (parts.length === 0) return null;
+    .map((p) => p.replace(/-\s+/g, '').replace(/\s+/g, ' ').trim())
+    .filter((p) => p.length >= minPartLength);
+  if (parts.length === 0) return [];
 
   const page = await doc.getPage(pageNumber);
   const viewport = page.getViewport({ scale: 1 });
@@ -162,72 +173,116 @@ async function resolveTextToScaledPosition(
     });
   }
 
+  let concat = '';
+  const spans: Array<{ start: number; end: number; box: ItemBox }> = [];
+  for (let i = 0; i < boxes.length; i += 1) {
+    const box = boxes[i]!;
+    const prevEndsHyphen = i > 0 && boxes[i - 1]!.str.endsWith('-');
+    if (concat.length > 0 && !prevEndsHyphen) {
+      concat += ' ';
+    } else if (prevEndsHyphen && concat.endsWith('-')) {
+      concat = concat.slice(0, -1);
+    }
+    const start = concat.length;
+    concat += box.lower;
+    spans.push({ start, end: concat.length, box });
+  }
+
+  const collectRectsForRange = (idx: number, endIdx: number): ItemBox[] => {
+    const out: ItemBox[] = [];
+    for (const sp of spans) {
+      if (sp.end > idx && sp.start < endIdx) {
+        const boxLen = Math.max(1, sp.box.str.length);
+        const overlapStart = Math.max(0, idx - sp.start);
+        const overlapEnd = Math.min(boxLen, endIdx - sp.start);
+        if (overlapEnd <= overlapStart) continue;
+        const boxWidth = sp.box.x2 - sp.box.x1;
+        out.push({
+          ...sp.box,
+          x1: sp.box.x1 + (overlapStart / boxLen) * boxWidth,
+          x2: sp.box.x1 + (overlapEnd / boxLen) * boxWidth
+        });
+      }
+    }
+    return out;
+  };
+
+  const toScaledPosition = (matchedBoxes: ItemBox[]): ScaledPosition | null => {
+    if (matchedBoxes.length === 0) return null;
+    const rects = matchedBoxes.map((b) => ({
+      x1: b.x1,
+      y1: b.y1,
+      x2: b.x2,
+      y2: b.y2,
+      width: viewport.width,
+      height: viewport.height,
+      pageNumber
+    }));
+    const boundingRect = {
+      x1: Math.min(...rects.map((r) => r.x1)),
+      y1: Math.min(...rects.map((r) => r.y1)),
+      x2: Math.max(...rects.map((r) => r.x2)),
+      y2: Math.max(...rects.map((r) => r.y2)),
+      width: viewport.width,
+      height: viewport.height,
+      pageNumber
+    };
+    return { boundingRect, rects };
+  };
+
+  if (findAll && parts.length === 1) {
+    const partLower = parts[0]!.toLowerCase();
+    const positions: ScaledPosition[] = [];
+    let cursor = 0;
+    while (cursor < concat.length) {
+      const idx = concat.indexOf(partLower, cursor);
+      if (idx === -1) break;
+      const pos = toScaledPosition(collectRectsForRange(idx, idx + partLower.length));
+      if (pos) positions.push(pos);
+      cursor = idx + Math.max(1, partLower.length);
+    }
+    return positions;
+  }
+
   const matchedBoxes: ItemBox[] = [];
   for (const part of parts) {
     const partLower = part.toLowerCase();
     const words = partLower.split(/\s+/).filter((w) => w.length >= 3);
-    // Concatenate item strings to find sliding match window
-    let concat = '';
-    const spans: Array<{ start: number; end: number; box: ItemBox }> = [];
-    for (const box of boxes) {
-      if (concat.length > 0) concat += ' ';
-      const start = concat.length;
-      concat += box.lower;
-      spans.push({ start, end: concat.length, box });
-    }
     const probe = partLower.slice(0, Math.min(48, partLower.length));
     let idx = concat.indexOf(probe);
-    if (idx === -1 && words.length >= 5) {
-      // Try a contiguous 5-word anchor from the start or middle of the passage
-      const startAnchor = words.slice(0, 5).join(' ');
+    let endOffset = partLower.length;
+    if (idx === -1 && words.length >= 4) {
+      const startAnchor = words.slice(0, Math.min(5, words.length)).join(' ');
       idx = concat.indexOf(startAnchor);
-      if (idx === -1 && words.length >= 8) {
+      if (idx === -1 && words.length >= 7) {
+        const prefixLen = words.slice(0, 2).join(' ').length + 1;
         const midAnchor = words.slice(2, 7).join(' ');
-        idx = concat.indexOf(midAnchor);
-      }
-    }
-    if (idx !== -1) {
-      const endIdx = idx + partLower.length;
-      for (const sp of spans) {
-        if (sp.end > idx && sp.start < endIdx) {
-          const boxLen = Math.max(1, sp.box.str.length);
-          const overlapStart = Math.max(0, idx - sp.start);
-          const overlapEnd = Math.min(boxLen, endIdx - sp.start);
-          if (overlapEnd <= overlapStart) continue;
-          const boxWidth = sp.box.x2 - sp.box.x1;
-          matchedBoxes.push({
-            ...sp.box,
-            x1: sp.box.x1 + (overlapStart / boxLen) * boxWidth,
-            x2: sp.box.x1 + (overlapEnd / boxLen) * boxWidth
-          });
+        const midIdx = concat.indexOf(midAnchor);
+        if (midIdx !== -1) {
+          idx = Math.max(0, midIdx - prefixLen);
+          endOffset = partLower.length;
         }
       }
     }
+    if (idx !== -1) {
+      matchedBoxes.push(...collectRectsForRange(idx, idx + endOffset));
+    }
   }
 
-  if (matchedBoxes.length === 0) return null;
+  const single = toScaledPosition(matchedBoxes);
+  return single ? [single] : [];
+}
 
-  const rects = matchedBoxes.map((b) => ({
-    x1: b.x1,
-    y1: b.y1,
-    x2: b.x2,
-    y2: b.y2,
-    width: viewport.width,
-    height: viewport.height,
-    pageNumber
-  }));
-
-  const boundingRect = {
-    x1: Math.min(...rects.map((r) => r.x1)),
-    y1: Math.min(...rects.map((r) => r.y1)),
-    x2: Math.max(...rects.map((r) => r.x2)),
-    y2: Math.max(...rects.map((r) => r.y2)),
-    width: viewport.width,
-    height: viewport.height,
-    pageNumber
-  };
-
-  return { boundingRect, rects };
+async function resolveTextToScaledPosition(
+  doc: LoadedPdfDoc,
+  pageNumber: number,
+  rawQuery: string
+): Promise<ScaledPosition | null> {
+  const matches = await resolveTextMatchesOnPage(doc, pageNumber, rawQuery, {
+    minPartLength: 6,
+    findAll: false
+  });
+  return matches[0] ?? null;
 }
 
 function TramaHighlightContainer({
@@ -250,7 +305,7 @@ function TramaHighlightContainer({
       <MonitoredHighlightContainer>
         <div
           data-trama-card-id={highlight.cardId ?? ''}
-          onClick={handleClick}
+          onClickCapture={handleClick}
           style={{ cursor: highlight.cardId ? 'pointer' : undefined }}
         >
           <AreaHighlight
@@ -312,16 +367,25 @@ export function PdfReaderView({
   const [targetSectionId, setTargetSectionId] = useState<string>(orderedSections[0]?.id ?? '');
 
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
+  const [pdfLoadKey, setPdfLoadKey] = useState<number>(0);
   const [pdfDoc, setPdfDoc] = useState<LoadedPdfDoc | null>(null);
   const [pdfName, setPdfName] = useState<string>('');
   const [numPages, setNumPages] = useState<number>(0);
   const [visiblePage, setVisiblePage] = useState<number>(1);
+  const [pageDraft, setPageDraft] = useState<string>('1');
   const [scale, setScale] = useState<number>(1.0);
   const [loadingPdf, setLoadingPdf] = useState(false);
   const [areaSelectMode, setAreaSelectMode] = useState(false);
 
-  const [highlightPopup, setHighlightPopup] = useState<HighlightPopupState | null>(null);
+  const areaSelectModeRef = useRef(areaSelectMode);
+  areaSelectModeRef.current = areaSelectMode;
+  const visiblePageRef = useRef(visiblePage);
+  visiblePageRef.current = visiblePage;
   const [stagedPassages, setStagedPassages] = useState<StagedPassage[]>([]);
+  const stagedPassagesRef = useRef(stagedPassages);
+  stagedPassagesRef.current = stagedPassages;
+
+  const [highlightPopup, setHighlightPopup] = useState<HighlightPopupState | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showManualForm, setShowManualForm] = useState(false);
   const [cardType, setCardType] = useState<NoteCardType>('citacao_direta');
@@ -347,7 +411,20 @@ export function PdfReaderView({
 
   useEffect(() => {
     if (initialRefId) setSelectedRefId(initialRefId);
-  }, [initialRefId]);
+    else if (!references.some((r) => r.id === selectedRefId)) {
+      setSelectedRefId(references[0]?.id ?? '');
+    }
+  }, [initialRefId, references, selectedRefId]);
+
+  useEffect(() => {
+    if (!orderedSections.some((s) => s.id === targetSectionId)) {
+      setTargetSectionId(orderedSections[0]?.id ?? '');
+    }
+  }, [orderedSections, targetSectionId]);
+
+  useEffect(() => {
+    setPageDraft(String(visiblePage));
+  }, [visiblePage]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -382,6 +459,7 @@ export function PdfReaderView({
         );
         if (!stored || cancelled) return;
         setPdfBytes(new Uint8Array(stored.data.slice(0)));
+        setPdfLoadKey((k) => k + 1);
         setPdfName(stored.fileName);
       } catch {
         // No saved PDF for this reference yet
@@ -439,30 +517,33 @@ export function PdfReaderView({
     };
   }, [pdfDoc, refCards]);
 
-  // Search highlights across the PDF
+  // Debounced search highlights across the PDF (finds all occurrences per page, min 2 chars)
   useEffect(() => {
     let cancelled = false;
-    async function searchDoc() {
-      const q = pdfSearchQuery.trim();
-      if (!pdfDoc || q.length < 2) {
-        setSearchHighlights([]);
-        setPdfSearchIndex(0);
-        return;
-      }
+    const q = pdfSearchQuery.trim();
+    if (!pdfDoc || q.length < 2) {
+      setSearchHighlights([]);
+      setPdfSearchIndex(0);
+      return;
+    }
+    const timer = window.setTimeout(async () => {
       const matches: TramaHighlight[] = [];
       for (let p = 1; p <= pdfDoc.numPages; p += 1) {
         if (cancelled) return;
         try {
-          const pos = await resolveTextToScaledPosition(pdfDoc, p, q);
-          if (pos) {
+          const positions = await resolveTextMatchesOnPage(pdfDoc, p, q, {
+            minPartLength: 2,
+            findAll: true
+          });
+          positions.forEach((pos, idx) => {
             matches.push({
-              id: `search_p${p}`,
+              id: `search_p${p}_${idx}`,
               type: 'text',
               isSearchMatch: true,
               position: pos,
               content: { text: q }
             });
-          }
+          });
         } catch {
           // Skip page on error
         }
@@ -471,14 +552,18 @@ export function PdfReaderView({
         setSearchHighlights(matches);
         setPdfSearchIndex(0);
         if (matches[0]) {
-          highlighterUtilsRef.current?.scrollToHighlight(matches[0]);
+          try {
+            highlighterUtilsRef.current?.scrollToHighlight(matches[0]);
+          } catch {
+            // Viewer not ready
+          }
           setVisiblePage(matches[0].position.boundingRect.pageNumber);
         }
       }
-    }
-    void searchDoc();
+    }, 220);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [pdfDoc, pdfSearchQuery]);
 
@@ -486,6 +571,40 @@ export function PdfReaderView({
     const out: TramaHighlight[] = [];
     for (const card of refCards) {
       if (!card.pdfPosition) continue;
+      if (card.pdfPosition.type === 'text' && card.pdfPosition.rects.length > 0) {
+        const byPage = new Map<number, typeof card.pdfPosition.rects>();
+        for (const rect of card.pdfPosition.rects) {
+          const pg = rect.pageNumber || card.pdfPosition.boundingRect.pageNumber;
+          const bucket = byPage.get(pg);
+          if (bucket) bucket.push(rect);
+          else byPage.set(pg, [rect]);
+        }
+        if (byPage.size > 1) {
+          for (const [pg, rects] of byPage.entries()) {
+            out.push({
+              id: `${card.id}_p${pg}`,
+              cardId: card.id,
+              noteType: card.type,
+              type: 'text',
+              position: {
+                boundingRect: {
+                  x1: Math.min(...rects.map((r) => r.x1)),
+                  y1: Math.min(...rects.map((r) => r.y1)),
+                  x2: Math.max(...rects.map((r) => r.x2)),
+                  y2: Math.max(...rects.map((r) => r.y2)),
+                  width: card.pdfPosition.boundingRect.width,
+                  height: card.pdfPosition.boundingRect.height,
+                  pageNumber: pg
+                },
+                rects: rects.map((r) => ({ ...r })),
+                usePdfCoordinates: card.pdfPosition.usePdfCoordinates
+              },
+              content: { text: card.sourceQuote ?? card.content }
+            });
+          }
+          continue;
+        }
+      }
       out.push({
         id: card.id,
         cardId: card.id,
@@ -518,15 +637,30 @@ export function PdfReaderView({
   );
 
   useEffect(() => {
-    const viewer = highlighterUtilsRef.current?.getViewer();
-    const bus = viewer?.eventBus;
-    if (!pdfDoc || !bus) return;
+    if (!pdfDoc) return;
+    let activeBus: { on: (evt: string, fn: (e: { pageNumber?: number }) => void) => void; off: (evt: string, fn: (e: { pageNumber?: number }) => void) => void } | null = null;
     const onPageChanging = (evt: { pageNumber?: number }) => {
       if (evt.pageNumber) setVisiblePage(evt.pageNumber);
     };
-    bus.on('pagechanging', onPageChanging);
+    const attach = (): boolean => {
+      const bus = highlighterUtilsRef.current?.getViewer()?.eventBus;
+      if (!bus) return false;
+      activeBus = bus;
+      bus.on('pagechanging', onPageChanging);
+      return true;
+    };
+    let tries = 0;
+    const timer = attach()
+      ? undefined
+      : window.setInterval(() => {
+          tries += 1;
+          if (attach() || tries >= 20) {
+            if (timer !== undefined) window.clearInterval(timer);
+          }
+        }, 75);
     return () => {
-      bus.off('pagechanging', onPageChanging);
+      if (timer !== undefined) window.clearInterval(timer);
+      activeBus?.off('pagechanging', onPageChanging);
     };
   }, [pdfDoc]);
 
@@ -559,6 +693,7 @@ export function PdfReaderView({
 
   async function handleSelectPdf(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !selectedRefId) return;
     setLoadingPdf(true);
     try {
@@ -568,15 +703,23 @@ export function PdfReaderView({
       onPdfAttached?.(selectedRefId);
       setPdfDoc(null);
       setPdfBytes(new Uint8Array(buffer.slice(0)));
+      setPdfLoadKey((k) => k + 1);
       setPdfName(file.name);
       setVisiblePage(1);
       setStatusMsg(`Saved "${file.name}" for this reference.`);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to attach PDF.');
     } finally {
       setLoadingPdf(false);
     }
   }
 
-  function handleHighlighterSelection(selection: PdfSelection) {
+  const handleEnableAreaSelection = useCallback(
+    (event: MouseEvent) => areaSelectModeRef.current || event.altKey,
+    []
+  );
+
+  const handleHighlighterSelection = useCallback((selection: PdfSelection) => {
     const selText = selection.content.text?.replace(/\s+/g, ' ').trim() ?? '';
     const isArea = selection.type === 'area';
     if (!isArea && selText.length < 4) {
@@ -584,7 +727,7 @@ export function PdfReaderView({
     }
 
     const ghost = selection.makeGhostHighlight();
-    const detectedPage = ghost.position.boundingRect.pageNumber || visiblePage;
+    const detectedPage = ghost.position.boundingRect.pageNumber || visiblePageRef.current;
     setVisiblePage(detectedPage);
 
     const effectiveText = selText || `[Figure / Table / Area on p. ${detectedPage}]`;
@@ -595,17 +738,18 @@ export function PdfReaderView({
       pdfPosition: currentPdfPos
     };
 
+    const staged = stagedPassagesRef.current;
     const combinedText =
-      stagedPassages.length > 0 && !isArea
-        ? [...stagedPassages.map((p) => p.text), effectiveText].join(' [...] ')
+      staged.length > 0
+        ? [...staged.map((p) => p.text), effectiveText].join(' [...] ')
         : effectiveText;
 
     let combinedPdfPos = currentPdfPos;
-    if (stagedPassages.length > 0 && !isArea) {
-      const stagedRects = stagedPassages.flatMap((p) => p.pdfPosition?.rects ?? []);
+    if (staged.length > 0 && !isArea) {
+      const stagedRects = staged.flatMap((p) => p.pdfPosition?.rects ?? []);
       const allRects = [...stagedRects, ...currentPdfPos.rects];
       if (allRects.length > 0) {
-        const firstAnchor = stagedPassages.find((p) => p.pdfPosition)?.pdfPosition ?? currentPdfPos;
+        const firstAnchor = staged.find((p) => p.pdfPosition)?.pdfPosition ?? currentPdfPos;
         combinedPdfPos = {
           type: 'text',
           boundingRect: firstAnchor.boundingRect,
@@ -615,7 +759,7 @@ export function PdfReaderView({
       }
     }
 
-    const firstPage = stagedPassages[0]?.page ?? detectedPage;
+    const firstPage = staged[0]?.page ?? detectedPage;
     const classification = classifyHighlightedText(combinedText);
 
     setHighlightPopup({
@@ -630,10 +774,22 @@ export function PdfReaderView({
       currentRaw,
       areaImage: selection.content.image
     });
-  }
+  }, []);
+
+  const pdfLoaderDocument = useMemo(
+    () => (pdfBytes ? { data: pdfBytes.slice(0) } : null),
+    [pdfBytes]
+  );
 
   async function handleSaveHighlight(alsoCiteInEditor: boolean) {
     if (!highlightPopup || !selectedRefId) return;
+    if (!highlightPopup.text.trim()) {
+      setStatusMsg('Highlight text cannot be empty.');
+      return;
+    }
+    const refExists = references.some((r) => r.id === selectedRefId);
+    if (!refExists) return;
+
     const input: CreateNoteCardInput = {
       referenceId: selectedRefId,
       type: highlightPopup.type,
@@ -658,6 +814,7 @@ export function PdfReaderView({
 
     setHighlightPopup(null);
     setStagedPassages([]);
+    setConceptsInput('');
     highlighterUtilsRef.current?.removeGhostHighlight();
     window.getSelection()?.removeAllRanges();
   }
@@ -792,16 +949,25 @@ export function PdfReaderView({
             className="btn btn-sm"
             title="Pin this passage and select another part of the PDF to combine into one quote"
             onClick={() => {
-              const toPin: StagedPassage = highlightPopup.currentRaw ?? {
-                text: highlightPopup.text,
-                page: highlightPopup.page,
-                pdfPosition: highlightPopup.pdfPosition
-              };
+              const editedUnstagedText =
+                stagedPassages.length === 0 ? highlightPopup.text : highlightPopup.currentRaw?.text;
+              const toPin: StagedPassage = highlightPopup.currentRaw
+                ? {
+                    ...highlightPopup.currentRaw,
+                    text: editedUnstagedText || highlightPopup.currentRaw.text
+                  }
+                : {
+                    text: highlightPopup.text,
+                    page: highlightPopup.page,
+                    pdfPosition: highlightPopup.pdfPosition
+                  };
+              const nextCount = stagedPassages.length + 1;
               setStagedPassages((prev) => [...prev, toPin]);
+              setHighlightPopup(null);
               highlighterUtilsRef.current?.removeGhostHighlight();
               window.getSelection()?.removeAllRanges();
               setStatusMsg(
-                `Passage pinned (${stagedPassages.length + 1}) — select another passage in the PDF to append with [...]`
+                `Passage pinned (${nextCount}) — select another passage in the PDF to append with [...]`
               );
             }}
           >
@@ -959,10 +1125,25 @@ export function PdfReaderView({
                   max={numPages || 1}
                   className="input"
                   style={{ width: 62, padding: '4px 6px' }}
-                  value={visiblePage}
+                  value={pageDraft}
                   onChange={(e) => {
-                    const n = Number.parseInt(e.target.value, 10);
+                    const val = e.target.value;
+                    setPageDraft(val);
+                    const n = Number.parseInt(val, 10);
+                    if (Number.isInteger(n) && n > 0 && n <= (numPages || n)) {
+                      scrollToPage(n);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      const n = Number.parseInt(pageDraft, 10);
+                      if (Number.isInteger(n) && n > 0) scrollToPage(n);
+                    }
+                  }}
+                  onBlur={() => {
+                    const n = Number.parseInt(pageDraft, 10);
                     if (Number.isInteger(n) && n > 0) scrollToPage(n);
+                    else setPageDraft(String(visiblePage));
                   }}
                 />
                 <div className="row" style={{ gap: 4, marginLeft: 8 }}>
@@ -988,7 +1169,11 @@ export function PdfReaderView({
                           setPdfSearchIndex(nextIdx);
                           const h = searchHighlights[nextIdx];
                           if (h) {
-                            highlighterUtilsRef.current?.scrollToHighlight(h);
+                            try {
+                              highlighterUtilsRef.current?.scrollToHighlight(h);
+                            } catch {
+                              // Viewer not ready
+                            }
                             setVisiblePage(h.position.boundingRect.pageNumber);
                           }
                         }}
@@ -1002,7 +1187,7 @@ export function PdfReaderView({
             )}
           </div>
 
-          {pdfBytes ? (
+          {pdfLoaderDocument ? (
             <div
               onClick={handleViewerClick}
               style={{
@@ -1015,7 +1200,8 @@ export function PdfReaderView({
               }}
             >
               <PdfLoader
-                document={pdfBytes}
+                key={`${selectedRefId}:${pdfLoadKey}`}
+                document={pdfLoaderDocument}
                 workerSrc={extendedPdfWorkerUrl}
                 beforeLoad={() => (
                   <div
@@ -1051,7 +1237,7 @@ export function PdfReaderView({
                       pdfDocument={loadedDoc}
                       highlights={allHighlights}
                       pdfScaleValue={scale}
-                      enableAreaSelection={(event) => areaSelectMode || event.altKey}
+                      enableAreaSelection={handleEnableAreaSelection}
                       onSelection={handleHighlighterSelection}
                       utilsRef={(utils) => {
                         highlighterUtilsRef.current = utils;
@@ -1227,7 +1413,11 @@ export function PdfReaderView({
                       onClick={() => {
                         setActiveCardId(card.id);
                         if (matchingHighlight) {
-                          highlighterUtilsRef.current?.scrollToHighlight(matchingHighlight);
+                          try {
+                            highlighterUtilsRef.current?.scrollToHighlight(matchingHighlight);
+                          } catch {
+                            // Viewer not ready
+                          }
                           setVisiblePage(matchingHighlight.position.boundingRect.pageNumber);
                         } else if (pageNum) {
                           scrollToPage(pageNum);
@@ -1245,7 +1435,11 @@ export function PdfReaderView({
                                 e.stopPropagation();
                                 setActiveCardId(card.id);
                                 if (matchingHighlight) {
-                                  highlighterUtilsRef.current?.scrollToHighlight(matchingHighlight);
+                                  try {
+                                    highlighterUtilsRef.current?.scrollToHighlight(matchingHighlight);
+                                  } catch {
+                                    // Viewer not ready
+                                  }
                                   setVisiblePage(matchingHighlight.position.boundingRect.pageNumber);
                                 } else {
                                   scrollToPage(pageNum);

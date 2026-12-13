@@ -35,6 +35,7 @@ import { findDuplicateReference } from '../../domain/validators/duplicates';
 import { hasBlockingErrors, validateReference } from '../../domain/validators/validators';
 
 interface LibraryViewProps {
+  projectId?: string;
   references: Reference[];
   noteCards?: NoteCard[];
   sections?: Section[];
@@ -44,7 +45,8 @@ interface LibraryViewProps {
   onUpdateReference?: (id: string, patch: Partial<CreateReferenceInput>) => Promise<void>;
   onMergeDuplicates?: (keepId: string, dropId: string) => Promise<void>;
   onRestoreReferenceSnapshot?: (ref: Reference, cards: NoteCard[]) => Promise<void>;
-  onAddExistingReference: (ref: Reference) => Promise<void>;
+  onAddExistingReference: (ref: Reference) => Promise<Reference | undefined | void>;
+  onAddExistingReferencesBatch?: (refs: Reference[]) => Promise<void>;
   onImportBibTeX: (
     rawBib: string
   ) => Promise<{ addedCount: number; skippedDuplicates: string[]; warnings: string[] }>;
@@ -63,7 +65,19 @@ const TYPE_LABELS: Record<ReferenceType, string> = {
   documento_site: 'Document / Web'
 };
 
+function loadScreeningMap(projectId?: string): Record<string, 'to_screen' | 'included' | 'excluded'> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const scopedKey = projectId ? `trama:screening:v1:${projectId}` : 'trama:screening:v1';
+    const raw = window.localStorage.getItem(scopedKey) ?? window.localStorage.getItem('trama:screening:v1');
+    return raw ? (JSON.parse(raw) as Record<string, 'to_screen' | 'included' | 'excluded'>) : {};
+  } catch {
+    return {};
+  }
+}
+
 export function LibraryView({
+  projectId,
   references,
   noteCards = [],
   sections = [],
@@ -74,6 +88,7 @@ export function LibraryView({
   onMergeDuplicates,
   onRestoreReferenceSnapshot,
   onAddExistingReference,
+  onAddExistingReferencesBatch,
   onImportBibTeX,
   onRemoveReference,
   onOpenNotesForRef,
@@ -86,14 +101,9 @@ export function LibraryView({
   const [statusFilter, setStatusFilter] = useState<ReadingStatus | 'all'>('all');
   const [screeningFilter, setScreeningFilter] = useState<'all' | 'to_screen' | 'included' | 'excluded'>('all');
   const [hoveredScreeningRefId, setHoveredScreeningRefId] = useState<string | null>(null);
-  const [screeningMap, setScreeningMap] = useState<Record<string, 'to_screen' | 'included' | 'excluded'>>(() => {
-    try {
-      const raw = typeof window !== 'undefined' ? window.localStorage.getItem('trama:screening:v1') : null;
-      return raw ? (JSON.parse(raw) as Record<string, 'to_screen' | 'included' | 'excluded'>) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [screeningMap, setScreeningMap] = useState<Record<string, 'to_screen' | 'included' | 'excluded'>>(() =>
+    loadScreeningMap(projectId)
+  );
   const [tagFilter, setTagFilter] = useState('');
   const [recentlyDeleted, setRecentlyDeleted] = useState<{
     ref: Reference;
@@ -137,6 +147,12 @@ export function LibraryView({
   const [editRefAbstract, setEditRefAbstract] = useState('');
   const [editRefStatus, setEditRefStatus] = useState<ReadingStatus>('to_read');
   const [editRefRelevance, setEditRefRelevance] = useState<number>(0);
+
+  useEffect(() => {
+    setScreeningMap(loadScreeningMap(projectId));
+    setRecentlyDeleted(null);
+    setSelectedRef(null);
+  }, [projectId]);
 
   useEffect(() => {
     if (!selectedRef) {
@@ -284,8 +300,8 @@ export function LibraryView({
           setLookupError(`Already in library as @${dup.existing.citeKey}.`);
           return;
         }
-        await onAddExistingReference(ref);
-        setLookupStatus(`Imported @${ref.citeKey} — ${ref.title}`);
+        const saved = (await onAddExistingReference(ref)) ?? ref;
+        setLookupStatus(`Imported @${saved.citeKey} — ${saved.title}`);
         setLookupInput('');
       } else {
         const results = await searchOpenDatabase(lookupSource, lookupInput, desktopAwareFetch);
@@ -318,20 +334,28 @@ export function LibraryView({
     if (!bibText.trim()) return;
     if (/^\s*TY\s{1,2}-/m.test(bibText)) {
       const risRefs = parseRisReferences(bibText);
-      let added = 0;
+      const toAdd: Reference[] = [];
       let skipped = 0;
       for (const ref of risRefs) {
-        if (findDuplicateReference(ref, references)) {
+        if (findDuplicateReference(ref, [...references, ...toAdd])) {
           skipped += 1;
         } else {
-          await onAddExistingReference(ref);
-          added += 1;
+          toAdd.push(ref);
+        }
+      }
+      if (toAdd.length > 0) {
+        if (onAddExistingReferencesBatch) {
+          await onAddExistingReferencesBatch(toAdd);
+        } else {
+          for (const ref of toAdd) {
+            await onAddExistingReference(ref);
+          }
         }
       }
       setBibSummary(
-        `Imported ${added} RIS reference(s)${skipped > 0 ? ` (${skipped} duplicate(s) skipped)` : ''}.`
+        `Imported ${toAdd.length} RIS reference(s)${skipped > 0 ? ` (${skipped} duplicate(s) skipped)` : ''}.`
       );
-      if (added > 0) setBibText('');
+      if (toAdd.length > 0) setBibText('');
       return;
     }
     const res = await onImportBibTeX(bibText);
@@ -420,9 +444,9 @@ export function LibraryView({
                     desktopAwareFetch
                   );
                   const dup = findDuplicateReference(candidate, references);
-                  const targetRef = dup ? dup.existing : candidate;
+                  let targetRef = dup ? dup.existing : candidate;
                   if (!dup) {
-                    await onAddExistingReference(targetRef);
+                    targetRef = (await onAddExistingReference(candidate)) ?? candidate;
                   }
                   await savePdfForReference(
                     targetRef.id,
@@ -570,8 +594,8 @@ export function LibraryView({
                           <button
                             className="btn btn-sm btn-primary"
                             onClick={async () => {
-                              await onAddExistingReference(cand);
-                              setLookupStatus(`Added @${cand.citeKey}`);
+                              const saved = (await onAddExistingReference(cand)) ?? cand;
+                              setLookupStatus(`Added @${saved.citeKey}`);
                               setSearchResults((prev) => prev.filter((r) => r.id !== cand.id));
                             }}
                           >
@@ -900,7 +924,10 @@ export function LibraryView({
                               setScreeningMap((prev) => {
                                 const next = { ...prev, [ref.id]: nextScr };
                                 if (typeof window !== 'undefined' && window.localStorage) {
-                                  window.localStorage.setItem('trama:screening:v1', JSON.stringify(next));
+                                  const key = projectId
+                                    ? `trama:screening:v1:${projectId}`
+                                    : 'trama:screening:v1';
+                                  window.localStorage.setItem(key, JSON.stringify(next));
                                 }
                                 return next;
                               });
@@ -1210,9 +1237,21 @@ export function LibraryView({
                     style={{ display: 'none' }}
                     onChange={async (e) => {
                       const file = e.target.files?.[0];
+                      e.target.value = '';
                       if (!file) return;
-                      await savePdfForReference(selectedRef.id, file.name, await file.arrayBuffer());
-                      onPdfAttached(selectedRef.id);
+                      try {
+                        await savePdfForReference(
+                          selectedRef.id,
+                          file.name,
+                          await file.arrayBuffer(),
+                          selectedRef.citeKey
+                        );
+                        onPdfAttached(selectedRef.id);
+                      } catch (err) {
+                        setPdfDownloadNotice(
+                          err instanceof Error ? err.message : 'Failed to attach PDF file.'
+                        );
+                      }
                     }}
                   />
                 </label>

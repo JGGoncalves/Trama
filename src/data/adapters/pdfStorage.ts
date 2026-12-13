@@ -57,8 +57,14 @@ export async function savePdfForReference(
       updatedAt: new Date().toISOString()
     };
     store.put(record);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error ?? new Error('Erro ao salvar PDF.'));
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error ?? new Error('Erro ao salvar PDF.'));
+    };
   });
 }
 
@@ -97,8 +103,14 @@ export async function loadPdfForReference(
     const tx = db.transaction(STORE_NAME, 'readonly');
     const store = tx.objectStore(STORE_NAME);
     const req = store.get(referenceId);
-    req.onsuccess = () => resolve((req.result as StoredPdfRecord | undefined) ?? null);
-    req.onerror = () => reject(req.error ?? new Error('Erro ao carregar PDF.'));
+    req.onsuccess = () => {
+      db.close();
+      resolve((req.result as StoredPdfRecord | undefined) ?? null);
+    };
+    req.onerror = () => {
+      db.close();
+      reject(req.error ?? new Error('Erro ao carregar PDF.'));
+    };
   });
 }
 
@@ -109,7 +121,13 @@ export async function listStoredPdfReferenceIds(): Promise<string[]> {
     const tx = db.transaction(STORE_NAME, 'readonly');
     const store = tx.objectStore(STORE_NAME);
     const req = store.getAllKeys();
-    req.onsuccess = () => resolve((req.result as string[]) ?? []);
-    req.onerror = () => reject(req.error ?? new Error('Erro ao listar PDFs.'));
+    req.onsuccess = () => {
+      db.close();
+      resolve((req.result as string[]) ?? []);
+    };
+    req.onerror = () => {
+      db.close();
+      reject(req.error ?? new Error('Erro ao listar PDFs.'));
+    };
   });
 }

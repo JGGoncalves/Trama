@@ -46,21 +46,48 @@ export function buildKnowledgeGraph(
 
   const allowedRefIds = new Set<string>();
   const allowedCardIds = new Set<string>();
+  const targetConcept = options.concept?.trim().toLowerCase() || null;
 
   if (targetSection) {
     for (const link of targetSection.links) {
       allowedRefIds.add(link.referenceId);
       if (link.noteCardId) allowedCardIds.add(link.noteCardId);
     }
-  } else if (options.concept) {
-    const targetConcept = options.concept.trim().toLowerCase();
+    if (targetConcept) {
+      const refMatchesConcept = new Set(
+        project.references
+          .filter((r) => r.tags.some((t) => t.toLowerCase() === targetConcept))
+          .map((r) => r.id)
+      );
+      const cardMatchesConcept = new Set(
+        project.noteCards
+          .filter((c) => c.concepts.some((x) => x.toLowerCase() === targetConcept))
+          .map((c) => c.id)
+      );
+      for (const cardId of Array.from(allowedCardIds)) {
+        const card = project.noteCards.find((c) => c.id === cardId);
+        if (!cardMatchesConcept.has(cardId) && !(card && refMatchesConcept.has(card.referenceId))) {
+          allowedCardIds.delete(cardId);
+        }
+      }
+      for (const refId of Array.from(allowedRefIds)) {
+        const hasMatchedCard = Array.from(allowedCardIds).some((cid) => {
+          const c = project.noteCards.find((nc) => nc.id === cid);
+          return c?.referenceId === refId;
+        });
+        if (!refMatchesConcept.has(refId) && !hasMatchedCard) {
+          allowedRefIds.delete(refId);
+        }
+      }
+    }
+  } else if (targetConcept) {
     for (const ref of project.references) {
-      if (ref.tags.includes(targetConcept)) allowedRefIds.add(ref.id);
+      if (ref.tags.some((t) => t.toLowerCase() === targetConcept)) allowedRefIds.add(ref.id);
     }
     for (const card of project.noteCards) {
-      if (card.concepts.includes(targetConcept)) {
+      if (card.concepts.some((c) => c.toLowerCase() === targetConcept)) {
         allowedCardIds.add(card.id);
-        allowedRefIds.add(card.referenceId);
+        if (card.referenceId) allowedRefIds.add(card.referenceId);
       }
     }
   } else {
@@ -79,7 +106,7 @@ export function buildKnowledgeGraph(
     });
 
     for (const tag of ref.tags) {
-      if (options.concept && tag !== options.concept.trim().toLowerCase()) continue;
+      if (targetConcept && tag.toLowerCase() !== targetConcept) continue;
       const cId = conceptNodeId(tag);
       addNode({ id: cId, kind: 'concept', label: tag, entityId: tag });
       addEdge(ref.id, cId, 'has_concept');
@@ -105,7 +132,7 @@ export function buildKnowledgeGraph(
     }
 
     for (const concept of card.concepts) {
-      if (options.concept && concept !== options.concept.trim().toLowerCase()) continue;
+      if (targetConcept && concept.toLowerCase() !== targetConcept) continue;
       const cId = conceptNodeId(concept);
       addNode({ id: cId, kind: 'concept', label: concept, entityId: concept });
       addEdge(card.id, cId, 'has_concept');
@@ -115,6 +142,11 @@ export function buildKnowledgeGraph(
   if (options.includeSections) {
     const sections = targetSection ? [targetSection] : project.sections;
     for (const sec of sections) {
+      const hasVisibleLink = sec.links.some(
+        (link) =>
+          (link.noteCardId && nodesMap.has(link.noteCardId)) || nodesMap.has(link.referenceId)
+      );
+      if (targetConcept && !hasVisibleLink) continue;
       addNode({
         id: sec.id,
         kind: 'section',
@@ -170,11 +202,13 @@ export interface ResearchGapsSummary {
 }
 
 export function findResearchGaps(project: ResearchProject): ResearchGapsSummary {
-  const refsWithNotes = new Set(project.noteCards.map((c) => c.referenceId));
+  const refsWithNotes = new Set(project.noteCards.map((c) => c.referenceId).filter(Boolean));
   const usedCards = new Set<string>();
   const singleReferenceSections: string[] = [];
+  const sectionsWithoutCitations: string[] = [];
   const usedConcepts = new Set<string>();
   const cardById = new Map(project.noteCards.map((c) => [c.id, c]));
+  const refByCiteKey = new Map(project.references.map((r) => [r.citeKey.toLowerCase(), r]));
 
   for (const sec of project.sections) {
     const distinctRefs = new Set<string>();
@@ -186,7 +220,18 @@ export function findResearchGaps(project: ResearchProject): ResearchGapsSummary 
         card?.concepts.forEach((c) => usedConcepts.add(c));
       }
     }
-    if (distinctRefs.size === 1) {
+    const inlineCiteMatches = sec.content.matchAll(/(?<![A-Za-z0-9_])@([A-Za-z][A-Za-z0-9_:-]*)/g);
+    for (const match of inlineCiteMatches) {
+      const key = match[1]?.toLowerCase() ?? '';
+      if (!key || key.startsWith('fig:') || key.startsWith('tbl:') || key.startsWith('eq:')) {
+        continue;
+      }
+      const ref = refByCiteKey.get(key);
+      if (ref) distinctRefs.add(ref.id);
+    }
+    if (distinctRefs.size === 0) {
+      sectionsWithoutCitations.push(sec.id);
+    } else if (distinctRefs.size === 1) {
       singleReferenceSections.push(sec.id);
     }
   }
@@ -209,9 +254,7 @@ export function findResearchGaps(project: ResearchProject): ResearchGapsSummary 
     unusedNoteCards: project.noteCards
       .filter((c) => !usedCards.has(c.id))
       .map((c) => c.id),
-    sectionsWithoutCitations: project.sections
-      .filter((s) => s.links.length === 0)
-      .map((s) => s.id),
+    sectionsWithoutCitations,
     singleReferenceSections,
     directQuotesMissingLocation: project.noteCards
       .filter((c) => c.type === 'citacao_direta' && !c.location?.trim())

@@ -1,4 +1,5 @@
 import { createReference, type Reference, type ReferenceType } from '../entities/types';
+import { searchOpenAlex } from './openDatabases';
 
 export interface CrossrefWorkLike {
   DOI?: string;
@@ -15,11 +16,13 @@ export interface CrossrefWorkLike {
 }
 
 export function normalizeDoi(raw: string): string {
-  return raw
+  const cleaned = raw
     .trim()
     .replace(/^https?:\/\/(dx\.)?doi\.org\//i, '')
     .replace(/^doi:\s*/i, '')
     .trim();
+  const match = cleaned.match(/10\.\d{4,9}\/[^\s"<>]+/i);
+  return match ? match[0].replace(/[.,;)]+$/, '') : cleaned;
 }
 
 function mapCrossrefType(rawType?: string): ReferenceType {
@@ -72,6 +75,26 @@ export function mapCrossrefWorkToReference(work: CrossrefWorkLike): Reference {
   });
 }
 
+async function fetchWithTimeout(
+  url: string,
+  fetchFn: typeof fetch,
+  timeoutMs = 15000
+): Promise<Response> {
+  if (typeof AbortController === 'undefined') {
+    return fetchFn(url, { headers: { Accept: 'application/json' } });
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchFn(url, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchUnpaywallPdfUrl(
   rawDoi: string,
   fetchFn: typeof fetch = fetch
@@ -80,16 +103,18 @@ export async function fetchUnpaywallPdfUrl(
   if (!doi || !doi.startsWith('10.')) return undefined;
   try {
     const url = `https://api.unpaywall.org/v2/${encodeURIComponent(doi)}?email=trama-app@users.noreply.github.com`;
-    const res = await fetchFn(url, { headers: { Accept: 'application/json' } });
+    const res = await fetchWithTimeout(url, fetchFn, 10000);
     if (!res.ok) return undefined;
-    const data = (await res.json()) as {
+    const rawText = await res.text();
+    const data = JSON.parse(rawText) as {
       best_oa_location?: { url_for_pdf?: string | null; url?: string | null } | null;
       oa_locations?: Array<{ url_for_pdf?: string | null; url?: string | null }>;
     };
+    const fallbackUrl = data.best_oa_location?.url;
     const pdfUrl =
       data.best_oa_location?.url_for_pdf ??
       data.oa_locations?.find((loc) => loc.url_for_pdf)?.url_for_pdf ??
-      data.best_oa_location?.url ??
+      (fallbackUrl && /\.pdf(?:$|[?#])/i.test(fallbackUrl) ? fallbackUrl : undefined) ??
       undefined;
     return pdfUrl || undefined;
   } catch {
@@ -107,25 +132,40 @@ export async function fetchReferenceByDoi(
   }
 
   const url = `https://api.crossref.org/works/${encodeURIComponent(doi)}`;
-  const response = await fetchFn(url, {
-    headers: { Accept: 'application/json' }
-  });
+  try {
+    const response = await fetchWithTimeout(url, fetchFn, 15000);
 
-  if (!response.ok) {
-    throw new Error(`Could not resolve DOI (status ${response.status}).`);
-  }
-
-  const json = (await response.json()) as { message?: CrossrefWorkLike };
-  if (!json.message) {
-    throw new Error('Unexpected response from Crossref API.');
-  }
-
-  const ref = mapCrossrefWorkToReference(json.message);
-  if (!ref.pdfUrl) {
-    const oaPdf = await fetchUnpaywallPdfUrl(doi, fetchFn);
-    if (oaPdf) {
-      return { ...ref, pdfUrl: oaPdf };
+    if (!response.ok) {
+      throw new Error(`Could not resolve DOI (status ${response.status}).`);
     }
+
+    let json: { message?: CrossrefWorkLike };
+    try {
+      json = JSON.parse(await response.text()) as { message?: CrossrefWorkLike };
+    } catch {
+      throw new Error('Invalid JSON returned from Crossref API.');
+    }
+    if (!json.message) {
+      throw new Error('Unexpected response from Crossref API.');
+    }
+
+    const ref = mapCrossrefWorkToReference(json.message);
+    if (!ref.pdfUrl) {
+      const oaPdf = await fetchUnpaywallPdfUrl(doi, fetchFn);
+      if (oaPdf) {
+        return { ...ref, pdfUrl: oaPdf };
+      }
+    }
+    return ref;
+  } catch (err) {
+    // Fallback to OpenAlex DOI resolution + Unpaywall when Crossref fails or rate-limits
+    const oaWorks = await searchOpenAlex(doi, fetchFn).catch(() => []);
+    if (oaWorks[0]) {
+      const first = oaWorks[0];
+      if (first.pdfUrl) return first;
+      const oaPdf = await fetchUnpaywallPdfUrl(doi, fetchFn);
+      return oaPdf ? { ...first, pdfUrl: oaPdf } : first;
+    }
+    throw err;
   }
-  return ref;
 }

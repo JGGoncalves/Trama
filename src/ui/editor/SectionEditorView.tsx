@@ -17,6 +17,7 @@ import {
   Plus,
   Printer,
   Quote,
+  Redo2,
   Search,
   Table2,
   Trash2,
@@ -205,12 +206,18 @@ export function SectionEditorView({
   const [bracketIndex, setBracketIndex] = useState(0);
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeSection =
     orderedSections.find((s) => s.id === activeSectionId) ?? orderedSections[0] ?? null;
 
   const [draftTitle, setDraftTitle] = useState(activeSection?.title ?? '');
   const [draftContent, setDraftContent] = useState(activeSection?.content ?? '');
+  const draftContentRef = useRef(draftContent);
+  draftContentRef.current = draftContent;
+  const draftTitleRef = useRef(draftTitle);
+  draftTitleRef.current = draftTitle;
+  const deletedSectionIdsRef = useRef<Set<string>>(new Set());
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving'>('saved');
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
@@ -233,18 +240,26 @@ export function SectionEditorView({
     if (!activeSection) return;
     const prev = undoStackRef.current.pop();
     if (prev === undefined) return;
+    const caret = textareaRef.current?.selectionStart;
     redoStackRef.current.push(draftContent);
     setDraftContent(prev);
     flushSave(activeSection.id, prev, draftTitle);
+    if (caret !== undefined) {
+      restoreCaret(textareaRef.current, Math.min(caret, prev.length));
+    }
   };
 
   const handleRedo = () => {
     if (!activeSection) return;
     const next = redoStackRef.current.pop();
     if (next === undefined) return;
+    const caret = textareaRef.current?.selectionStart;
     undoStackRef.current.push(draftContent);
     setDraftContent(next);
     flushSave(activeSection.id, next, draftTitle);
+    if (caret !== undefined) {
+      restoreCaret(textareaRef.current, Math.min(caret, next.length));
+    }
   };
 
   const flushPendingSave = () => {
@@ -255,6 +270,7 @@ export function SectionEditorView({
     const pending = pendingSaveRef.current;
     if (pending) {
       pendingSaveRef.current = null;
+      if (deletedSectionIdsRef.current.has(pending.sectionId)) return;
       setSaveStatus('saving');
       void onUpdateSection(pending.sectionId, pending.content, pending.title).finally(() =>
         setSaveStatus('saved')
@@ -267,6 +283,10 @@ export function SectionEditorView({
     flushPendingSave();
     undoStackRef.current = [];
     redoStackRef.current = [];
+    setBracketTrigger(null);
+    setQuickOpen(false);
+    setFindOpen(false);
+    setShowHistory(false);
     setDraftTitle(activeSection?.title ?? '');
     setDraftContent(activeSection?.content ?? '');
     setSaveStatus('saved');
@@ -291,6 +311,7 @@ export function SectionEditorView({
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
       pendingSaveRef.current = null;
+      if (deletedSectionIdsRef.current.has(secId)) return;
       void onUpdateSection(secId, nextContent, nextTitle).finally(() => setSaveStatus('saved'));
     }, 180);
   };
@@ -351,18 +372,26 @@ export function SectionEditorView({
     return formatBibliographyList(cited, citationStyle);
   }, [activeSection, draftContent, project.references, citationStyle]);
 
+  const liveSections = useMemo(
+    () =>
+      orderedSections.map((s) =>
+        s.id === activeSection?.id ? { ...s, content: draftContent, title: draftTitle } : s
+      ),
+    [orderedSections, activeSection?.id, draftContent, draftTitle]
+  );
+
   const fullDocumentNumericOrder = useMemo(() => {
-    const allTexts = orderedSections.map((s) => s.content);
-    const allLinkedIds = orderedSections.flatMap((s) => s.links.map((l) => l.referenceId));
+    const allTexts = liveSections.map((s) => s.content);
+    const allLinkedIds = liveSections.flatMap((s) => s.links.map((l) => l.referenceId));
     return buildDocumentNumericOrder(allTexts, project.references, allLinkedIds);
-  }, [orderedSections, project.references]);
+  }, [liveSections, project.references]);
 
   const fullDocumentRefsFallback = useMemo(() => {
-    const allTexts = orderedSections.map((s) => s.content);
-    const allLinkedIds = orderedSections.flatMap((s) => s.links.map((l) => l.referenceId));
+    const allTexts = liveSections.map((s) => s.content);
+    const allLinkedIds = liveSections.flatMap((s) => s.links.map((l) => l.referenceId));
     const cited = extractCitedReferencesFromTexts(allTexts, project.references, allLinkedIds);
     return formatBibliographyList(cited, citationStyle, fullDocumentNumericOrder);
-  }, [orderedSections, project.references, citationStyle, fullDocumentNumericOrder]);
+  }, [liveSections, project.references, citationStyle, fullDocumentNumericOrder]);
 
   const [hayagrivaFullRefs, setHayagrivaFullRefs] = useState<string[] | null>(null);
 
@@ -372,8 +401,8 @@ export function SectionEditorView({
       setHayagrivaFullRefs(null);
       return;
     }
-    const allTexts = orderedSections.map((s) => s.content);
-    const allLinkedIds = orderedSections.flatMap((s) => s.links.map((l) => l.referenceId));
+    const allTexts = liveSections.map((s) => s.content);
+    const allLinkedIds = liveSections.flatMap((s) => s.links.map((l) => l.referenceId));
     const cited = extractCitedReferencesFromTexts(allTexts, project.references, allLinkedIds);
     const citeKeys = (cited.length > 0 ? cited : project.references).map((r) => r.citeKey);
     const bib = exportReferencesToBibTeX(project.references);
@@ -399,7 +428,7 @@ export function SectionEditorView({
       cancelled = true;
     };
   }, [
-    orderedSections,
+    liveSections,
     project.references,
     docConfig.typstBibStyle,
     docConfig.language,
@@ -409,15 +438,15 @@ export function SectionEditorView({
   const fullDocumentRefs = hayagrivaFullRefs ?? fullDocumentRefsFallback;
 
   const mediaLists = useMemo(
-    () => extractMediaListsFromSections(orderedSections),
-    [orderedSections]
+    () => extractMediaListsFromSections(liveSections),
+    [liveSections]
   );
 
   const sectionMediaOffsets = useMemo(() => {
     const map = new Map<string, { figureOffset: number; tableOffset: number }>();
     let figCount = 0;
     let tblCount = 0;
-    for (const sec of orderedSections) {
+    for (const sec of liveSections) {
       map.set(sec.id, { figureOffset: figCount, tableOffset: tblCount });
       const blocks = parseMarkdownLatexBlocks(sec.content);
       for (const b of blocks) {
@@ -426,7 +455,7 @@ export function SectionEditorView({
       }
     }
     return map;
-  }, [orderedSections]);
+  }, [liveSections]);
 
   const mediaListHeadings = getMediaListHeadings(citationStyle);
 
@@ -456,11 +485,13 @@ export function SectionEditorView({
     if (!activeSection) return;
     clearPendingDebounce();
     const el = textareaRef.current;
-    const text = draftContent;
+    const text = draftContentRef.current;
+    const title = draftTitleRef.current;
     if (!el) {
       const next = `${text}\n${prefix}${fallback}${suffix}`;
+      draftContentRef.current = next;
       setDraftContent(next);
-      await onUpdateSection(activeSection.id, next, draftTitle);
+      await onUpdateSection(activeSection.id, next, title);
       return;
     }
     const start = el.selectionStart ?? text.length;
@@ -469,10 +500,12 @@ export function SectionEditorView({
     const next = text.slice(0, start) + prefix + selected + suffix + text.slice(end);
     const caretPos = start + prefix.length + selected.length + suffix.length;
     pushUndo(text);
+    draftContentRef.current = next;
     setDraftContent(next);
+    el.setSelectionRange(caretPos, caretPos);
     restoreCaret(el, caretPos);
     setSaveStatus('saving');
-    await onUpdateSection(activeSection.id, next, draftTitle);
+    await onUpdateSection(activeSection.id, next, title);
     setSaveStatus('saved');
   }
 
@@ -505,7 +538,8 @@ export function SectionEditorView({
             match.noteCard?.location
           )
         : match.citationMarker;
-    const noteBody = (match.noteCard?.sourceQuote || match.noteCard?.content || '').trim();
+    const rawBody = (match.noteCard?.sourceQuote || match.noteCard?.content || '').trim();
+    const noteBody = rawBody.replace(/^[“"]|[”"]$/g, '').trim();
     let insertText = citeToken;
     if (citeIncludeText === 'with_quote' && noteBody && replaceFrom === undefined) {
       const wordCount = noteBody.split(/\s+/).filter(Boolean).length;
@@ -553,7 +587,7 @@ export function SectionEditorView({
     flushSave(activeSection.id, value, draftTitle);
     const cursor = selectionStart ?? textareaRef.current?.selectionStart ?? value.length;
     const beforeCursor = value.slice(0, cursor);
-    const bracketMatch = beforeCursor.match(/\[{1,2}([^\]\n[]*)$/);
+    const bracketMatch = beforeCursor.match(/\[{1,2}(?!\^)([^\]\n[]*)$/);
     const atMatch = beforeCursor.match(/(?:^|\s)(@[^\s\]\n[]*)$/);
     if (bracketMatch && bracketMatch.index !== undefined) {
       setBracketTrigger({ start: bracketMatch.index, query: bracketMatch[1] ?? '' });
@@ -657,6 +691,7 @@ export function SectionEditorView({
           <button
             className={`btn btn-sm ${viewMode === 'full_document' ? 'btn-primary' : ''}`}
             onClick={() => {
+              flushPendingSave();
               setQuickOpen(false);
               setBracketTrigger(null);
               setViewMode('full_document');
@@ -1099,6 +1134,22 @@ export function SectionEditorView({
               onClick={() => {
                 setMetaTitle(project.title);
                 setMetaDescription(project.description ?? '');
+                setDocConfig(
+                  project.documentConfig ?? {
+                    pageSize: 'a4',
+                    columns: 1,
+                    fontSizePt: 12,
+                    lineSpacing: 1.5,
+                    margins: 'standard',
+                    authors: []
+                  }
+                );
+                setCitationStyle(
+                  mapTypstBibStyleToCitationStyle(
+                    project.documentConfig?.typstBibStyle,
+                    defaultCitationStyle
+                  )
+                );
                 setEditingMeta(false);
               }}
             >
@@ -1214,7 +1265,7 @@ export function SectionEditorView({
               columnGap: 24
             }}
           >
-          {orderedSections.map((sec) => {
+          {liveSections.map((sec) => {
             const sectionNumericOrder = new Map(fullDocumentNumericOrder);
             const offsets = sectionMediaOffsets.get(sec.id) ?? { figureOffset: 0, tableOffset: 0 };
             return (
@@ -1419,7 +1470,13 @@ export function SectionEditorView({
                               justifyContent: 'center',
                               color: 'var(--danger)'
                             }}
-                            onClick={() => onRemoveSection(sec.id)}
+                            onClick={() => {
+                              deletedSectionIdsRef.current.add(sec.id);
+                              if (pendingSaveRef.current?.sectionId === sec.id) {
+                                clearPendingDebounce();
+                              }
+                              void onRemoveSection(sec.id);
+                            }}
                             title="Delete section"
                             aria-label={`Delete ${sec.title}`}
                           >
@@ -1666,8 +1723,23 @@ export function SectionEditorView({
                     <button
                       type="button"
                       className="btn btn-sm btn-ghost"
+                      title="Redo (Cmd/Ctrl+Shift+Z)"
+                      disabled={redoStackRef.current.length === 0}
+                      onClick={handleRedo}
+                    >
+                      <Redo2 size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
                       title="Find & Replace (Cmd/Ctrl+F)"
-                      onClick={() => setFindOpen((v) => !v)}
+                      onClick={() => {
+                        setFindOpen((v) => {
+                          const next = !v;
+                          if (next) window.setTimeout(() => findInputRef.current?.focus(), 0);
+                          return next;
+                        });
+                      }}
                     >
                       <Search size={13} />
                     </button>
@@ -1703,6 +1775,7 @@ export function SectionEditorView({
                     style={{ background: 'var(--bg-page)', padding: '8px 10px', gap: 6 }}
                   >
                     <input
+                      ref={findInputRef}
                       className="input"
                       style={{ flex: 1, minWidth: 140 }}
                       placeholder="Find in section..."
@@ -1740,7 +1813,7 @@ export function SectionEditorView({
                       className="btn btn-sm btn-primary"
                       disabled={!findQuery}
                       onClick={() => {
-                        if (!activeSection || !findQuery) return;
+                        if (!activeSection || !findQuery || !draftContent.includes(findQuery)) return;
                         pushUndo(draftContent);
                         const next = draftContent.split(findQuery).join(replaceQuery);
                         setDraftContent(next);
@@ -1823,6 +1896,11 @@ export function SectionEditorView({
                           <span style={{ fontSize: 13 }}>{m.preview}</span>
                         </button>
                       ))}
+                      {quickMatches.length === 0 && (
+                        <span className="topbar-meta">
+                          No matching references or notes found in library.
+                        </span>
+                      )}
                     </div>
                   </div>
                 )}
@@ -1851,7 +1929,7 @@ export function SectionEditorView({
                         setIsDraggingImage(false);
                       }
                     }}
-                    onDrop={(e) => {
+                    onDrop={async (e) => {
                       e.preventDefault();
                       e.stopPropagation();
                       setIsDraggingImage(false);
@@ -1862,7 +1940,7 @@ export function SectionEditorView({
                       );
                       if (files.length === 0) return;
                       for (const file of files) {
-                        void insertImageFile(file);
+                        await insertImageFile(file);
                       }
                     }}
                   >
@@ -1921,7 +1999,11 @@ export function SectionEditorView({
                         }
                         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
                           e.preventDefault();
-                          setFindOpen((v) => !v);
+                          setFindOpen((v) => {
+                            const next = !v;
+                            if (next) window.setTimeout(() => findInputRef.current?.focus(), 0);
+                            return next;
+                          });
                           return;
                         }
                         if (!bracketTrigger || bracketMatches.length === 0) return;
@@ -2013,6 +2095,7 @@ export function SectionEditorView({
                       className="card stack"
                       style={{
                         minHeight: 'calc(100vh - 300px)',
+                        maxHeight: 'calc(100vh - 300px)',
                         background: 'var(--bg-page)',
                         padding: 18,
                         overflowY: 'auto'
@@ -2032,6 +2115,8 @@ export function SectionEditorView({
                           citationStyle
                         )}
                         citationStyle={citationStyle}
+                        figureOffset={sectionMediaOffsets.get(activeSection.id)?.figureOffset ?? 0}
+                        tableOffset={sectionMediaOffsets.get(activeSection.id)?.tableOffset ?? 0}
                         emptyText="Empty section."
                       />
 
@@ -2119,7 +2204,10 @@ export function SectionEditorView({
                   <div className="row" style={{ gap: 6 }}>
                     <button
                       className="btn btn-sm btn-ghost"
-                      onClick={() => onSaveRevision(activeSection.id)}
+                      onClick={() => {
+                        flushPendingSave();
+                        void onSaveRevision(activeSection.id);
+                      }}
                     >
                       <History size={13} />
                       Save Snapshot
@@ -2144,7 +2232,11 @@ export function SectionEditorView({
                         </span>
                         <button
                           className="btn btn-sm"
-                          onClick={() => onRestoreRevision(activeSection.id, rev.id)}
+                          onClick={() => {
+                            clearPendingDebounce();
+                            pushUndo(draftContent);
+                            void onRestoreRevision(activeSection.id, rev.id);
+                          }}
                         >
                           Restore
                         </button>

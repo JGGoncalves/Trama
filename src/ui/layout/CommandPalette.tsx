@@ -15,6 +15,7 @@ interface CommandPaletteProps {
 
 export function CommandPalette({ commands, onClose }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -25,15 +26,32 @@ export function CommandPalette({ commands, onClose }: CommandPaletteProps) {
   }, [commands, query]);
 
   useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
+      } else if (e.key === 'ArrowDown' && filtered.length > 0) {
+        e.preventDefault();
+        setActiveIndex((i) => (i + 1) % filtered.length);
+      } else if (e.key === 'ArrowUp' && filtered.length > 0) {
+        e.preventDefault();
+        setActiveIndex((i) => (i - 1 + filtered.length) % filtered.length);
+      } else if (e.key === 'Enter' && filtered.length > 0) {
+        const chosen = filtered[Math.min(activeIndex, filtered.length - 1)];
+        if (chosen) {
+          e.preventDefault();
+          chosen.onSelect();
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [onClose, filtered, activeIndex]);
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
@@ -55,13 +73,13 @@ export function CommandPalette({ commands, onClose }: CommandPaletteProps) {
         <input
           className="input"
           autoFocus
-          placeholder="Search commands, views, or actions..."
+          placeholder="Search commands, views, or actions... (↑↓ Enter)"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
 
         <div className="stack" style={{ maxHeight: 280, overflowY: 'auto', gap: 6 }}>
-          {filtered.map((cmd) => (
+          {filtered.map((cmd, idx) => (
             <button
               key={cmd.id}
               className="card"
@@ -71,8 +89,11 @@ export function CommandPalette({ commands, onClose }: CommandPaletteProps) {
                 padding: 10,
                 display: 'flex',
                 justifyContent: 'space-between',
-                alignItems: 'center'
+                alignItems: 'center',
+                borderColor: idx === activeIndex ? 'var(--accent)' : undefined,
+                background: idx === activeIndex ? 'var(--accent-soft)' : undefined
               }}
+              onMouseEnter={() => setActiveIndex(idx)}
               onClick={() => {
                 cmd.onSelect();
                 onClose();

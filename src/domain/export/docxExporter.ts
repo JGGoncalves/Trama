@@ -32,6 +32,7 @@ import {
 import {
   extractMediaListsFromSections,
   parseMarkdownLatexBlocks,
+  resolveMediaCrossReferences,
   type InlineToken
 } from '../editor/markdownLatex';
 import type { ResearchProject } from '../entities/types';
@@ -107,7 +108,63 @@ function inlineTokensToTextRuns(
   return runs;
 }
 
-type DocxImageAsset = { data: Uint8Array; type: 'png' | 'jpg' | 'gif' };
+type DocxImageAsset = {
+  data: Uint8Array;
+  type: 'png' | 'jpg' | 'gif';
+  width: number;
+  height: number;
+};
+
+function readRasterDimensions(
+  bytes: Uint8Array,
+  kind: 'png' | 'jpg' | 'gif'
+): { width: number; height: number } {
+  const fallback = { width: 420, height: 260 };
+  if (kind === 'png' && bytes.length >= 24) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const w = view.getUint32(16, false);
+    const h = view.getUint32(20, false);
+    if (w > 0 && h > 0) return { width: w, height: h };
+  }
+  if (kind === 'gif' && bytes.length >= 10) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const w = view.getUint16(6, true);
+    const h = view.getUint16(8, true);
+    if (w > 0 && h > 0) return { width: w, height: h };
+  }
+  if (kind === 'jpg') {
+    let i = 2;
+    while (i + 9 < bytes.length) {
+      if (bytes[i] !== 0xff) {
+        i += 1;
+        continue;
+      }
+      const marker = bytes[i + 1]!;
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
+      if (isSof) {
+        const h = (bytes[i + 5]! << 8) | bytes[i + 6]!;
+        const w = (bytes[i + 7]! << 8) | bytes[i + 8]!;
+        if (w > 0 && h > 0) return { width: w, height: h };
+      }
+      const segLen = (bytes[i + 2]! << 8) | bytes[i + 3]!;
+      if (segLen < 2) break;
+      i += 2 + segLen;
+    }
+  }
+  return fallback;
+}
+
+function fitImageBox(rawW: number, rawH: number, maxW = 450, maxH = 340) {
+  const ratio = Math.min(maxW / rawW, maxH / rawH, 1);
+  return {
+    width: Math.max(40, Math.round(rawW * ratio)),
+    height: Math.max(30, Math.round(rawH * ratio))
+  };
+}
 
 function buildParagraphsForContent(
   rawContent: string,
@@ -115,9 +172,11 @@ function buildParagraphsForContent(
   style: CitationStyle,
   numericOrder: Map<string, number>,
   offsets: { figureOffset: number; tableOffset: number },
+  mediaLists: ReturnType<typeof extractMediaListsFromSections>,
   imageMap?: Map<string, DocxImageAsset>
 ): Array<Paragraph | Table> {
-  const rendered = renderTextWithCitationStyle(rawContent, project.references, style, numericOrder);
+  const resolved = resolveMediaCrossReferences(rawContent, mediaLists, style);
+  const rendered = renderTextWithCitationStyle(resolved, project.references, style, numericOrder);
   const blocks = parseMarkdownLatexBlocks(rendered, offsets);
   const paragraphs: Array<Paragraph | Table> = [];
 
@@ -323,7 +382,7 @@ function buildParagraphsForContent(
                 new ImageRun({
                   data: embedded.data,
                   type: embedded.type,
-                  transformation: { width: 420, height: 260 }
+                  transformation: { width: embedded.width, height: embedded.height }
                 })
               ]
             })
@@ -484,6 +543,9 @@ export function buildDocxDocument(
   const allTexts = orderedSections.map((s) => s.content);
   const allLinkedIds = orderedSections.flatMap((s) => s.links.map((l) => l.referenceId));
   const numericOrder = buildDocumentNumericOrder(allTexts, project.references, allLinkedIds);
+  const mediaLists = extractMediaListsFromSections(orderedSections);
+  const mediaHeadings = getMediaListHeadings(style);
+
   let figOffset = 0;
   let tblOffset = 0;
 
@@ -517,6 +579,7 @@ export function buildDocxDocument(
             figureOffset: figOffset,
             tableOffset: tblOffset
           },
+          mediaLists,
           imageMap
         )
       );
@@ -526,9 +589,6 @@ export function buildDocxDocument(
       }
     }
   }
-
-  const mediaLists = extractMediaListsFromSections(orderedSections);
-  const mediaHeadings = getMediaListHeadings(style);
 
   if (mediaLists.figures.length > 0) {
     children.push(
@@ -696,12 +756,19 @@ async function resolveProjectDocxImages(
   for (const uri of uris) {
     const asset = await readImageAssetBytes(uri);
     if (!asset) continue;
-    const type: 'png' | 'jpg' | 'gif' = asset.mimeType.includes('jpeg') || asset.mimeType.includes('jpg')
-      ? 'jpg'
-      : asset.mimeType.includes('gif')
-        ? 'gif'
-        : 'png';
-    map.set(uri, { data: asset.bytes, type });
+    const mime = asset.mimeType.toLowerCase();
+    const type: 'png' | 'jpg' | 'gif' | null =
+      mime.includes('jpeg') || mime.includes('jpg')
+        ? 'jpg'
+        : mime.includes('gif')
+          ? 'gif'
+          : mime.includes('png')
+            ? 'png'
+            : null;
+    if (!type) continue;
+    const rawDims = readRasterDimensions(asset.bytes, type);
+    const { width, height } = fitImageBox(rawDims.width, rawDims.height);
+    map.set(uri, { data: asset.bytes, type, width, height });
   }
   return map;
 }
@@ -719,6 +786,7 @@ export async function exportProjectToDocxBuffer(
   project: ResearchProject,
   style: CitationStyle = 'abnt'
 ): Promise<Uint8Array> {
-  const doc = buildDocxDocument(project, style);
+  const imageMap = await resolveProjectDocxImages(project);
+  const doc = buildDocxDocument(project, style, imageMap);
   return Packer.toBuffer(doc);
 }

@@ -23,7 +23,13 @@ interface KnowledgeGraphViewProps {
   onInsertNotesIntoSection?: (sectionId: string, cardIds: string[]) => Promise<void>;
 }
 
-type GapFilterKind = 'uncited_notes' | 'empty_sections' | 'single_ref_sections' | 'unannotated_refs';
+type GapFilterKind =
+  | 'uncited_notes'
+  | 'empty_sections'
+  | 'single_ref_sections'
+  | 'unannotated_refs'
+  | 'quotes_missing_location'
+  | 'underutilized_concepts';
 
 interface PositionedNode extends GraphNode {
   x: number;
@@ -68,10 +74,10 @@ function layoutNodes(nodes: GraphNode[], width: number, height: number): Positio
   };
 
   return [
-    ...placeRing(groups.reference, 110, 85, 0.2),
-    ...placeRing(groups.note_card, 230, 165, 0.5),
-    ...placeRing(groups.concept, 335, 225, 0.1),
-    ...placeRing(groups.section, 370, 250, 0.9)
+    ...placeRing(groups.reference, 100, 75, 0.2),
+    ...placeRing(groups.note_card, 205, 140, 0.5),
+    ...placeRing(groups.concept, 305, 185, 0.1),
+    ...placeRing(groups.section, 335, 205, 0.9)
   ];
 }
 
@@ -114,6 +120,7 @@ export function KnowledgeGraphView({
   const posById = useMemo(() => new Map(positioned.map((n) => [n.id, n])), [positioned]);
 
   const selectedNode = selectedNodeId ? posById.get(selectedNodeId) ?? null : null;
+  const effectiveSelectedNodeId = selectedNode ? selectedNode.id : null;
   const gaps = useMemo(() => findResearchGaps(project), [project]);
 
   const gapHighlightIds = useMemo(() => {
@@ -127,14 +134,18 @@ export function KnowledgeGraphView({
       for (const id of gaps.singleReferenceSections) set.add(id);
     } else if (activeGapFilter === 'unannotated_refs') {
       for (const id of gaps.referencesWithoutNotes) set.add(id);
+    } else if (activeGapFilter === 'quotes_missing_location') {
+      for (const id of gaps.directQuotesMissingLocation) set.add(id);
+    } else if (activeGapFilter === 'underutilized_concepts') {
+      for (const concept of gaps.underutilizedConcepts) set.add(`concept:${concept}`);
     }
     return set;
   }, [activeGapFilter, gaps]);
 
   const highlightedIds = useMemo(() => {
-    if (selectedNodeId) return getConnectedNodeIds(graph, selectedNodeId);
+    if (effectiveSelectedNodeId) return getConnectedNodeIds(graph, effectiveSelectedNodeId);
     return gapHighlightIds;
-  }, [graph, selectedNodeId, gapHighlightIds]);
+  }, [graph, effectiveSelectedNodeId, gapHighlightIds]);
 
   const groupedNeighbors = useMemo(() => {
     if (!selectedNode) return null;
@@ -239,13 +250,22 @@ export function KnowledgeGraphView({
             Show sections
           </label>
 
-          <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 13 }}>
+          <label
+            className="row"
+            style={{ gap: 6, cursor: graph.nodes.length > 60 ? 'not-allowed' : 'pointer', fontSize: 13 }}
+            title={
+              graph.nodes.length > 60
+                ? 'Labels show on hover/selection when graph has more than 60 nodes'
+                : undefined
+            }
+          >
             <input
               type="checkbox"
+              disabled={graph.nodes.length > 60}
               checked={showAllLabels && graph.nodes.length <= 60}
               onChange={(e) => setShowAllLabels(e.target.checked)}
             />
-            All labels
+            All labels{graph.nodes.length > 60 ? ' (hover >60)' : ''}
           </label>
         </div>
       </div>
@@ -573,6 +593,7 @@ export function KnowledgeGraphView({
             <button
               type="button"
               className="btn btn-sm btn-ghost"
+              disabled={gaps.unusedNoteCards.length === 0}
               style={{
                 justifyContent: 'flex-start',
                 background: activeGapFilter === 'uncited_notes' ? 'var(--accent-soft)' : undefined
@@ -587,6 +608,7 @@ export function KnowledgeGraphView({
             <button
               type="button"
               className="btn btn-sm btn-ghost"
+              disabled={gaps.sectionsWithoutCitations.length === 0}
               style={{
                 justifyContent: 'flex-start',
                 background: activeGapFilter === 'empty_sections' ? 'var(--accent-soft)' : undefined
@@ -602,6 +624,7 @@ export function KnowledgeGraphView({
             <button
               type="button"
               className="btn btn-sm btn-ghost"
+              disabled={gaps.singleReferenceSections.length === 0}
               style={{
                 justifyContent: 'flex-start',
                 background:
@@ -617,15 +640,46 @@ export function KnowledgeGraphView({
             >
               • <strong>{gaps.singleReferenceSections.length}</strong> single-source section(s)
             </button>
-            <div className="topbar-meta" style={{ paddingLeft: 10 }}>
-              • <strong>{gaps.directQuotesMissingLocation.length}</strong> quote(s) missing page
-            </div>
-            <div className="topbar-meta" style={{ paddingLeft: 10 }}>
-              • <strong>{gaps.underutilizedConcepts.length}</strong> recurring concept(s) unused
-            </div>
             <button
               type="button"
               className="btn btn-sm btn-ghost"
+              disabled={gaps.directQuotesMissingLocation.length === 0}
+              style={{
+                justifyContent: 'flex-start',
+                background:
+                  activeGapFilter === 'quotes_missing_location' ? 'var(--accent-soft)' : undefined
+              }}
+              onClick={() => {
+                setSelectedNodeId(null);
+                setActiveGapFilter((prev) =>
+                  prev === 'quotes_missing_location' ? null : 'quotes_missing_location'
+                );
+              }}
+            >
+              • <strong>{gaps.directQuotesMissingLocation.length}</strong> quote(s) missing page
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              disabled={gaps.underutilizedConcepts.length === 0}
+              style={{
+                justifyContent: 'flex-start',
+                background:
+                  activeGapFilter === 'underutilized_concepts' ? 'var(--accent-soft)' : undefined
+              }}
+              onClick={() => {
+                setSelectedNodeId(null);
+                setActiveGapFilter((prev) =>
+                  prev === 'underutilized_concepts' ? null : 'underutilized_concepts'
+                );
+              }}
+            >
+              • <strong>{gaps.underutilizedConcepts.length}</strong> recurring concept(s) unused
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              disabled={gaps.referencesWithoutNotes.length === 0}
               style={{
                 justifyContent: 'flex-start',
                 background:

@@ -109,8 +109,12 @@ fn sync_project_folders(ws_dir: &PathBuf, payload: &str) {
             let location = card.get("location").and_then(|v| v.as_str()).unwrap_or("");
             let content = card.get("content").and_then(|v| v.as_str()).unwrap_or("");
             let file_name = format!("{}.md", sanitize_slug(id));
+            let escaped_loc = location
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace(['\r', '\n'], " ");
             let md = format!(
-                "---\nid: {id}\ntype: {card_type}\nlocation: \"{location}\"\n---\n\n{content}\n"
+                "---\nid: {id}\ntype: {card_type}\nlocation: \"{escaped_loc}\"\n---\n\n{content}\n"
             );
             let _ = fs::write(notes_dir.join(&file_name), md);
             expected_notes.insert(file_name);
@@ -145,7 +149,7 @@ fn validate_http_url(url: &str) -> Result<(), String> {
 
 fn build_http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent("Trama/0.1.0 (Academic Research Workspace)")
+        .user_agent("Trama/0.1.1 (Academic Research Workspace; mailto:trama-app@users.noreply.github.com)")
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))
@@ -211,7 +215,7 @@ async fn download_pdf_to_workspace(
         return Err("Downloaded resource is not a valid PDF binary.".to_string());
     }
 
-    let safe_name = file_name.replace(['/', '\\'], "_");
+    let safe_name = file_name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
     let dest = workspace_dir(&app)?
         .join("library")
         .join("pdfs")
@@ -227,7 +231,7 @@ fn save_pdf_bytes(
     file_name: String,
     bytes: Vec<u8>,
 ) -> Result<(), String> {
-    let safe_name = file_name.replace(['/', '\\'], "_");
+    let safe_name = file_name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
     let dest = workspace_dir(&app)?
         .join("library")
         .join("pdfs")
@@ -237,7 +241,7 @@ fn save_pdf_bytes(
 
 #[tauri::command]
 fn read_pdf_bytes(app: tauri::AppHandle, file_name: String) -> Result<Vec<u8>, String> {
-    let safe_name = file_name.replace(['/', '\\'], "_");
+    let safe_name = file_name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
     let path = workspace_dir(&app)?
         .join("library")
         .join("pdfs")
@@ -252,6 +256,7 @@ async fn http_get_text(url: String) -> Result<String, String> {
 
     let response = client
         .get(&url)
+        .header("Accept", "application/json, application/atom+xml, text/xml;q=0.9, */*;q=0.8")
         .send()
         .await
         .map_err(|e| format!("Network error: {e}"))?;
@@ -475,10 +480,20 @@ fn format_bibliography_hayagriva(
 
     let yaml = to_yaml_str(&library).ok();
 
-    let style = if style_id.trim().is_empty() || style_id.trim() == "abnt.csl" {
+    let requested = style_id.trim();
+    let candidates: Vec<&str> = match requested {
+        "chicago-notes" | "chicago" => vec!["chicago-fullnote-bibliography", "chicago-notes", "chicago-author-date"],
+        "mla" => vec!["modern-language-association", "mla"],
+        "acm" | "acm-sig-proceedings" => vec!["association-for-computing-machinery", "acm-sig-proceedings"],
+        "harvard" => vec!["harvard-cite-them-right", "harvard"],
+        "springer-lncs" => vec!["springer-lecture-notes-in-computer-science"],
+        other => vec![other],
+    };
+
+    let style = if requested.is_empty() || requested == "abnt" || requested == "abnt.csl" {
         IndependentStyle::from_xml(ABNT_CSL)
             .map_err(|e| format!("Failed to parse bundled abnt.csl: {e:?}"))?
-    } else if let Some(archived) = ArchivedStyle::by_name(style_id.trim()) {
+    } else if let Some(archived) = candidates.into_iter().find_map(ArchivedStyle::by_name) {
         match archived.get() {
             Style::Independent(indep) => indep,
             Style::Dependent(_) => {
@@ -740,6 +755,45 @@ fn set_active_project_folder(app: tauri::AppHandle, project_name: String) -> Res
 }
 
 #[tauri::command]
+fn rename_workspace_folder(
+    app: tauri::AppHandle,
+    old_name: String,
+    new_name: String,
+) -> Result<(), String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
+    let root = workspace_root_dir(&app)?;
+    let old_slug = sanitize_slug(old_name.trim());
+    let new_slug = sanitize_slug(new_name.trim());
+    if old_slug != new_slug {
+        let old_dir = root.join(&old_slug);
+        let new_dir = root.join(&new_slug);
+        if old_dir.exists() && !new_dir.exists() {
+            fs::rename(&old_dir, &new_dir)
+                .map_err(|e| format!("Failed to rename workspace folder: {e}"))?;
+        }
+    }
+    fs::create_dir_all(&base).ok();
+    fs::write(base.join("active_project.txt"), &new_slug)
+        .map_err(|e| format!("Failed to save active project folder: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_workspace_folder(app: tauri::AppHandle, project_name: String) -> Result<(), String> {
+    let root = workspace_root_dir(&app)?;
+    let slug = sanitize_slug(project_name.trim());
+    let target = root.join(&slug);
+    if target.exists() && target != root {
+        fs::remove_dir_all(&target)
+            .map_err(|e| format!("Failed to delete workspace folder: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn save_file_with_dialog(default_name: String, bytes: Vec<u8>) -> Result<Option<String>, String> {
     let safe_name = default_name
         .replace(['"', '\'', '\\', '/', '\n', '\r'], "_");
@@ -816,6 +870,8 @@ pub fn run() {
             open_workspace_folder,
             pick_workspace_folder,
             set_active_project_folder,
+            rename_workspace_folder,
+            delete_workspace_folder,
             save_file_with_dialog,
             print_current_window,
             get_publishing_engines,

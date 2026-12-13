@@ -20,7 +20,11 @@ function normalizeIdentifier(value: string): string {
     .trim()
     .toLowerCase()
     .replace(/^https?:\/\/(dx\.)?doi\.org\//, '')
-    .replace(/[^a-z0-9./-]/g, '');
+    .replace(/^doi:\s*/i, '')
+    .replace(/^https?:\/\/arxiv\.org\/(?:abs|pdf)\//, 'arxiv:')
+    .replace(/\.pdf$/i, '')
+    .replace(/(arxiv:[^/]+)v\d+$/i, '$1')
+    .replace(/[^a-z0-9./_-]/g, '');
 }
 
 export function findDuplicateReference(

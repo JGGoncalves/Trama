@@ -24,27 +24,102 @@ function unescapeLaTeX(raw: string): string {
     .trim();
 }
 
+function replaceNestedCommand(
+  source: string,
+  commandPattern: RegExp,
+  render: (inner: string, opt?: string) => string
+): string {
+  let out = '';
+  let idx = 0;
+  while (idx < source.length) {
+    commandPattern.lastIndex = idx;
+    const match = commandPattern.exec(source);
+    if (!match || match.index === undefined) {
+      out += source.slice(idx);
+      break;
+    }
+    out += source.slice(idx, match.index);
+    const braceStart = match.index + match[0].length - 1;
+    let depth = 1;
+    let cursor = braceStart + 1;
+    while (cursor < source.length && depth > 0) {
+      const ch = source[cursor];
+      if (ch === '\\') {
+        cursor += 2;
+        continue;
+      }
+      if (ch === '{') depth += 1;
+      else if (ch === '}') depth -= 1;
+      cursor += 1;
+    }
+    if (depth !== 0) {
+      out += source.slice(match.index);
+      break;
+    }
+    const inner = source.slice(braceStart + 1, cursor - 1);
+    out += render(inner, match[1]);
+    idx = cursor;
+  }
+  return out;
+}
+
 function latexBodyToMarkdown(raw: string): string {
-  return raw
-    .replace(/\\cite[pt]?\{([^}]+)\}/g, (_m, keys: string) =>
-      keys
+  const footnoteDefs: string[] = [];
+  let text = raw
+    .replace(/\\newpage\b/g, '\n\n#pagebreak()\n\n')
+    .replace(/\\\[([\s\S]*?)\\\]/g, (_m, expr: string) => `\n$$\n${expr.trim()}\n$$\n`)
+    .replace(/\\cite[pt]?(?:\[([^\]]*)\])?\{([^}]+)\}/g, (_m, loc: string | undefined, keys: string) => {
+      const cleanLoc = loc?.trim();
+      return keys
         .split(',')
-        .map((k) => `[@${k.trim()}]`)
-        .join('; ')
+        .map((k) => (cleanLoc ? `[@${k.trim()}, ${cleanLoc}]` : `[@${k.trim()}]`))
+        .join('; ');
+    })
+    .replace(/\\begin\{itemize\}([\s\S]*?)\\end\{itemize\}/g, (_m, body: string) =>
+      body
+        .split(/\\item\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((s) => `- ${s}`)
+        .join('\n')
     )
-    .replace(/\\textbf\{([^}]+)\}/g, '**$1**')
-    .replace(/\\(?:emph|textit)\{([^}]+)\}/g, '*$1*')
+    .replace(/\\begin\{enumerate\}([\s\S]*?)\\end\{enumerate\}/g, (_m, body: string) =>
+      body
+        .split(/\\item\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((s, idx) => `${idx + 1}. ${s}`)
+        .join('\n')
+    )
     .replace(/\\begin\{quote\}([\s\S]*?)\\end\{quote\}/g, (_m, body: string) =>
       body
         .trim()
         .split('\n')
         .map((line) => `> ${line.trim()}`)
         .join('\n')
-    )
-    .replace(/\\subsection\*?\{([^}]+)\}/g, '## $1')
-    .replace(/\\subsubsection\*?\{([^}]+)\}/g, '### $1')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+    );
+
+  text = replaceNestedCommand(text, /\\footnote\{/g, (inner) => {
+    const n = footnoteDefs.length + 1;
+    footnoteDefs.push(`[^${n}]: ${inner.replace(/\s+/g, ' ').trim()}`);
+    return `[^${n}]`;
+  });
+  text = replaceNestedCommand(text, /\\textbf\{/g, (inner) => `**${inner}**`);
+  text = replaceNestedCommand(text, /\\(?:emph|textit)\{/g, (inner) => `*${inner}*`);
+  text = replaceNestedCommand(text, /\\subsection\*?\{/g, (inner) => `== ${inner}`);
+  text = replaceNestedCommand(text, /\\subsubsection\*?\{/g, (inner) => `=== ${inner}`);
+  text = text.replace(/\n{3,}/g, '\n\n').trim();
+  if (footnoteDefs.length > 0) {
+    text = `${text}\n\n${footnoteDefs.join('\n')}`;
+  }
+  return text;
+}
+
+function latexInlineToMarkdown(raw: string): string {
+  let out = raw;
+  out = replaceNestedCommand(out, /\\textbf\{/g, (inner) => `**${inner}**`);
+  out = replaceNestedCommand(out, /\\(?:emph|textit)\{/g, (inner) => `*${inner}*`);
+  return unescapeLaTeX(out);
 }
 
 function extractBraceArg(source: string, command: string): string | undefined {
@@ -104,7 +179,9 @@ export function importLaTeXToProject(rawTex: string): ParsedLaTeXDocument {
   else if (/\\usepackage\{ebgaramond\}/.test(rawTex)) fontFamily = 'garamond';
 
   const rawTitle = extractBraceArg(rawTex, 'title') ?? 'Imported LaTeX Manuscript';
-  const titleParts = rawTitle.split(/\\\\/).map((p) => unescapeLaTeX(p.replace(/\\large\s*/g, '')));
+  const titleParts = rawTitle
+    .split(/\\\\/)
+    .map((p) => latexInlineToMarkdown(p.replace(/\\large\s*/g, '')));
   const title = titleParts[0] || 'Imported LaTeX Manuscript';
   const subtitle = titleParts[1] || undefined;
 
@@ -113,12 +190,13 @@ export function importLaTeXToProject(rawTex: string): ParsedLaTeXDocument {
     ? rawAuthor
         .split(/\\and/)
         .map((chunk) => {
-          const thanksMatch = chunk.match(/\\thanks\{([^}]*)\}/);
-          const name = unescapeLaTeX(chunk.replace(/\\thanks\{[^}]*\}/g, ''));
+          const thanks = extractBraceArg(chunk, 'thanks');
+          const cleanedChunk = replaceNestedCommand(chunk, /\\thanks\{/g, () => '');
+          const name = unescapeLaTeX(cleanedChunk);
           return {
             id: createId('auth'),
             name,
-            affiliation: thanksMatch?.[1] ? unescapeLaTeX(thanksMatch[1]) : undefined
+            affiliation: thanks ? unescapeLaTeX(thanks) : undefined
           };
         })
         .filter((a) => a.name.length > 0)
@@ -140,11 +218,35 @@ export function importLaTeXToProject(rawTex: string): ParsedLaTeXDocument {
     .replace(/\\bibliographystyle\{[^}]*\}/g, '')
     .replace(/\\bibliography\{[^}]*\}/g, '');
 
-  const sectionRegex = /\\section\*?\{([^}]+)\}/g;
-  const matches = Array.from(bodySource.matchAll(sectionRegex));
   const sections: Section[] = [];
+  const sectionMatches: Array<{ title: string; bodyStart: number; matchStart: number }> = [];
+  const secCmdRegex = /\\section\*?\{/g;
+  let secMatch: RegExpExecArray | null = secCmdRegex.exec(bodySource);
+  while (secMatch !== null) {
+    const braceStart = secMatch.index + secMatch[0].length - 1;
+    let depth = 1;
+    let cursor = braceStart + 1;
+    while (cursor < bodySource.length && depth > 0) {
+      if (bodySource[cursor] === '\\') {
+        cursor += 2;
+        continue;
+      }
+      if (bodySource[cursor] === '{') depth += 1;
+      else if (bodySource[cursor] === '}') depth -= 1;
+      cursor += 1;
+    }
+    if (depth === 0) {
+      sectionMatches.push({
+        title: latexInlineToMarkdown(bodySource.slice(braceStart + 1, cursor - 1)),
+        matchStart: secMatch.index,
+        bodyStart: cursor
+      });
+    }
+    secCmdRegex.lastIndex = cursor;
+    secMatch = secCmdRegex.exec(bodySource);
+  }
 
-  if (matches.length === 0) {
+  if (sectionMatches.length === 0) {
     const cleaned = latexBodyToMarkdown(bodySource);
     sections.push({
       id: createId('sec'),
@@ -155,12 +257,11 @@ export function importLaTeXToProject(rawTex: string): ParsedLaTeXDocument {
       updatedAt: now
     });
   } else {
-    for (let i = 0; i < matches.length; i += 1) {
-      const m = matches[i]!;
-      const start = (m.index ?? 0) + m[0].length;
-      const end = i + 1 < matches.length ? (matches[i + 1]!.index ?? bodySource.length) : bodySource.length;
-      const secTitle = unescapeLaTeX(m[1] ?? `Section ${i + 1}`);
-      const secBody = latexBodyToMarkdown(bodySource.slice(start, end));
+    for (let i = 0; i < sectionMatches.length; i += 1) {
+      const cur = sectionMatches[i]!;
+      const end = i + 1 < sectionMatches.length ? sectionMatches[i + 1]!.matchStart : bodySource.length;
+      const secTitle = cur.title || `Section ${i + 1}`;
+      const secBody = latexBodyToMarkdown(bodySource.slice(cur.bodyStart, end));
       sections.push({
         id: createId('sec'),
         title: secTitle,

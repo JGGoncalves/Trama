@@ -15,6 +15,7 @@ interface OnboardingModalProps {
   onCreateProject: (title: string, template: ProjectTemplateKind) => Promise<void>;
   onStartWithSample: (title?: string) => Promise<void> | void;
   onOpenObsidianImport: () => void;
+  onWorkspaceFolderChanged?: () => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -24,11 +25,13 @@ export function OnboardingModal({
   onCreateProject,
   onStartWithSample,
   onOpenObsidianImport,
+  onWorkspaceFolderChanged,
   onClose
 }: OnboardingModalProps) {
   const [projectTitle, setProjectTitle] = useState('');
   const [template, setTemplate] = useState<ProjectTemplateKind>('imrad');
   const [creating, setCreating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   const isDesktop = isTauriDesktop();
 
@@ -49,10 +52,13 @@ export function OnboardingModal({
   }, [onClose]);
 
   async function handleCreate() {
+    setError(null);
     setCreating(true);
     try {
       await onCreateProject(projectTitle.trim() || 'Untitled Research Paper', template);
       onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create project.');
     } finally {
       setCreating(false);
     }
@@ -119,7 +125,10 @@ export function OnboardingModal({
                 className="btn btn-sm"
                 onClick={async () => {
                   const chosen = await pickDesktopWorkspaceFolder();
-                  if (chosen) setWorkspacePath(chosen);
+                  if (chosen) {
+                    setWorkspacePath(chosen);
+                    await onWorkspaceFolderChanged?.();
+                  }
                 }}
               >
                 Change
@@ -137,6 +146,8 @@ export function OnboardingModal({
         )}
 
         {/* Option 1: Create a new research project */}
+        {error && <div className="alert alert-error">{error}</div>}
+
         <div
           className="card stack"
           style={{ background: 'var(--bg-page)', borderColor: 'var(--accent)', gap: 10 }}
@@ -200,8 +211,13 @@ export function OnboardingModal({
             className="card stack"
             style={{ textAlign: 'left', cursor: 'pointer', gap: 6 }}
             onClick={async () => {
-              await onStartWithSample(projectTitle.trim() || undefined);
-              onClose();
+              setError(null);
+              try {
+                await onStartWithSample(projectTitle.trim() || undefined);
+                onClose();
+              } catch (err) {
+                setError(err instanceof Error ? err.message : 'Failed to load sample project.');
+              }
             }}
           >
             <div className="row" style={{ gap: 8 }}>
@@ -213,6 +229,8 @@ export function OnboardingModal({
             </span>
           </button>
         </div>
+
+        {error && <div className="alert alert-error">{error}</div>}
 
         <div
           className="card stack"

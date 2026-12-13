@@ -43,6 +43,8 @@ export function filterReferences(references: Reference[], filter: ReferenceFilte
           ref.citeKey,
           ref.authors.join(' '),
           String(ref.year),
+          ref.identifier ?? '',
+          ref.notes ?? '',
           ref.tags.join(' '),
           ref.abstract ?? '',
           ref.venue ?? ''

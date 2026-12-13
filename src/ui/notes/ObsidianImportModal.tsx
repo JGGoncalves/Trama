@@ -1,4 +1,4 @@
-import { useMemo, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
 import { FileUp, X } from 'lucide-react';
 import type { Reference } from '../../domain/entities/types';
 import {
@@ -25,7 +25,16 @@ export function ObsidianImportModal({
   const [requiredTag, setRequiredTag] = useState('');
   const [deselectedPaths, setDeselectedPaths] = useState<Set<string>>(new Set());
   const [result, setResult] = useState<ObsidianImportResult | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const allCandidates = useMemo(() => {
     const list: ObsidianMarkdownFile[] = [...files];
@@ -62,6 +71,7 @@ export function ObsidianImportModal({
     const selected = Array.from(e.target.files ?? []).filter((f) =>
       f.name.toLowerCase().endsWith('.md')
     );
+    e.target.value = '';
     const loaded: ObsidianMarkdownFile[] = await Promise.all(
       selected.map(async (f) => ({
         fileName: f.name,
@@ -72,6 +82,7 @@ export function ObsidianImportModal({
     setFiles(loaded);
     setDeselectedPaths(new Set());
     setResult(null);
+    setErrorMsg(null);
   }
 
   function toggleItem(relPath: string) {
@@ -86,9 +97,17 @@ export function ObsidianImportModal({
   async function handleRunImport() {
     if (selectedFiles.length === 0) return;
     setBusy(true);
+    setErrorMsg(null);
     try {
       const res = await onImport(selectedFiles);
       setResult(res);
+      if (res.importedCards.length > 0) {
+        setFiles([]);
+        setPastedText('');
+        setDeselectedPaths(new Set());
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to import Markdown notes.');
     } finally {
       setBusy(false);
     }
@@ -154,12 +173,12 @@ export function ObsidianImportModal({
             <span className="topbar-meta">
               {selectedFiles.length} of {previewItems.length} note(s) selected
             </span>
-            {previewItems.map((item) => {
+            {previewItems.map((item, idx) => {
               const checked =
                 item.selectedByDefault && !deselectedPaths.has(item.relativePath);
               return (
                 <label
-                  key={item.relativePath}
+                  key={`${item.relativePath}:${idx}`}
                   className="card"
                   style={{
                     padding: 8,
@@ -198,6 +217,8 @@ export function ObsidianImportModal({
           value={pastedText}
           onChange={(e) => setPastedText(e.target.value)}
         />
+
+        {errorMsg && <div className="alert alert-error">{errorMsg}</div>}
 
         {result && (
           <div className="alert alert-warning">

@@ -25,7 +25,11 @@ export class TauriFileAdapter implements ProjectStorageAdapter {
       fileName: this.fileName
     });
     if (!raw) return null;
-    return parseProjectJson(raw);
+    try {
+      return parseProjectJson(raw);
+    } catch {
+      return null;
+    }
   }
 
   async save(project: ResearchProject): Promise<void> {

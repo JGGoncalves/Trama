@@ -61,6 +61,10 @@ export function NotesView({
   const [refFilter, setRefFilter] = useState(initialRefFilter);
   const [typeFilter, setTypeFilter] = useState<NoteCardType | 'all'>('all');
   const [usageFilter, setUsageFilter] = useState<'all' | 'uncited' | 'cited'>('all');
+
+  useEffect(() => {
+    setRefFilter(initialRefFilter);
+  }, [initialRefFilter]);
   const [search, setSearch] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [showObsidianModal, setShowObsidianModal] = useState(false);
@@ -111,8 +115,21 @@ export function NotesView({
         map.set(link.noteCardId, arr);
       }
     }
+    for (const card of noteCards) {
+      if ((map.get(card.id)?.length ?? 0) > 0) continue;
+      const ref = refById.get(card.referenceId);
+      if (!ref) continue;
+      const expectedInline = card.location ? `@${ref.citeKey}, ${card.location}` : `@${ref.citeKey}`;
+      for (const sec of sections) {
+        if (sec.content.includes(expectedInline)) {
+          const arr = map.get(card.id) ?? [];
+          if (!arr.some((s) => s.id === sec.id)) arr.push({ id: sec.id, title: sec.title });
+          map.set(card.id, arr);
+        }
+      }
+    }
     return map;
-  }, [sections]);
+  }, [sections, noteCards, refById]);
 
   const relatedCards = useMemo(
     () => (selectedCard ? suggestRelatedNoteCards(selectedCard, noteCards, 3) : []),
@@ -152,6 +169,9 @@ export function NotesView({
     setLocation(card.location ?? '');
     setConceptsRaw(card.concepts.join(', '));
     setContent('');
+    setObservation('');
+    setShowObservation(false);
+    setFormError(null);
     setShowForm(true);
   }
 
@@ -427,19 +447,23 @@ export function NotesView({
             </div>
             <button
               className="btn btn-sm"
+              disabled={filteredCards.length === 0}
               onClick={async () => {
+                if (filteredCards.length === 0) return;
+                const escCell = (val: string) =>
+                  val.replace(/\|/g, '\\|').replace(/\r?\n+/g, ' ').trim();
                 const header = '| Reference | Type | Concepts | Content | Observation |';
                 const sep = '| --- | --- | --- | --- | --- |';
                 const rows = filteredCards.map((c) => {
                   const r = refById.get(c.referenceId);
                   const refLabel = r ? `@${r.citeKey}` : 'Standalone';
-                  const concepts = c.concepts.join(', ') || '—';
-                  const content = c.content.replace(/\|/g, '\\|').replace(/\n+/g, ' ');
-                  const obs = (c.observation ?? '—').replace(/\|/g, '\\|').replace(/\n+/g, ' ');
-                  return `| ${refLabel} | ${CARD_TYPE_LABELS[c.type]} | ${concepts} | ${content} | ${obs} |`;
+                  const concepts = escCell(c.concepts.join(', ') || '—');
+                  const contentCell = escCell(c.content);
+                  const obs = escCell(c.observation ?? '—');
+                  return `| ${escCell(refLabel)} | ${CARD_TYPE_LABELS[c.type]} | ${concepts} | ${contentCell} | ${obs} |`;
                 });
                 const md = [header, sep, ...rows].join('\n');
-                if (navigator.clipboard) {
+                if (navigator.clipboard?.writeText) {
                   await navigator.clipboard.writeText(md);
                   setMatrixCopied(true);
                   setTimeout(() => setMatrixCopied(false), 1800);
@@ -449,7 +473,8 @@ export function NotesView({
               {matrixCopied ? 'Copied Markdown!' : 'Copy Markdown Table'}
             </button>
           </div>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+          {filteredCards.length > 0 && (
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
             <thead>
               <tr style={{ borderBottom: '1px solid var(--border)', textAlign: 'left' }}>
                 <th style={{ padding: '8px 10px' }}>Reference</th>
@@ -493,6 +518,7 @@ export function NotesView({
               })}
             </tbody>
           </table>
+          )}
         </div>
       ) : (
         <div className="grid-2">
@@ -571,7 +597,9 @@ export function NotesView({
               )}
 
               <div className="row" style={{ justifyContent: 'space-between' }}>
-                <span className="topbar-meta mono">@{ref?.citeKey ?? 'unknown'}</span>
+                <span className="topbar-meta mono">
+                  {ref ? `@${ref.citeKey}` : 'Standalone Note'}
+                </span>
                 {card.concepts.length > 0 && (
                   <div className="row" style={{ gap: 5 }}>
                     {card.concepts.slice(0, 3).map((c) => (
@@ -693,7 +721,11 @@ export function NotesView({
                   />
                 </div>
                 <div className="row" style={{ justifyContent: 'flex-end' }}>
-                  <button type="button" className="btn" onClick={() => setEditingCard(false)}>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => openCardModal(selectedCard, false)}
+                  >
                     Cancel
                   </button>
                   <button type="submit" className="btn btn-primary">
@@ -708,8 +740,14 @@ export function NotesView({
                 </p>
                 <div className="topbar-meta">
                   Source:{' '}
-                  <strong>@{refById.get(selectedCard.referenceId)?.citeKey ?? 'unknown'}</strong> —{' '}
-                  {refById.get(selectedCard.referenceId)?.title ?? 'Missing reference'}
+                  {refById.get(selectedCard.referenceId) ? (
+                    <>
+                      <strong>@{refById.get(selectedCard.referenceId)!.citeKey}</strong> —{' '}
+                      {refById.get(selectedCard.referenceId)!.title}
+                    </>
+                  ) : (
+                    <span>Standalone Note (no reference linked)</span>
+                  )}
                 </div>
 
                 {selectedCard.concepts.length > 0 && (
@@ -729,10 +767,18 @@ export function NotesView({
                   >
                     <strong style={{ fontSize: 13 }}>Related Notes</strong>
                     {relatedCards.map((rel) => (
-                      <div
+                      <button
+                        type="button"
                         key={rel.card.id}
                         className="card"
-                        style={{ padding: 8, background: 'var(--bg-page)', fontSize: 12.5 }}
+                        style={{
+                          padding: 8,
+                          background: 'var(--bg-page)',
+                          fontSize: 12.5,
+                          textAlign: 'left',
+                          cursor: 'pointer'
+                        }}
+                        onClick={() => openCardModal(rel.card, false)}
                       >
                         <div>
                           {rel.card.content.length > 115
@@ -744,7 +790,7 @@ export function NotesView({
                             Shared: {rel.sharedConcepts.map((c) => `#${c}`).join(' ')}
                           </span>
                         )}
-                      </div>
+                      </button>
                     ))}
                   </div>
                 )}

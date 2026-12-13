@@ -43,7 +43,10 @@ export function App() {
     project,
     workspaces,
     loading,
+    loadError,
+    reloadWorkspace,
     addReference,
+    addReferencesBatch,
     updateReference,
     mergeDuplicateReferences,
     restoreReferenceSnapshot,
@@ -139,7 +142,7 @@ export function App() {
       setStoredPdfRefIds(ids);
     }
     void syncStoredPdfs();
-  }, [project?.references.length]);
+  }, [project?.id, project?.references.length]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -149,13 +152,14 @@ export function App() {
       } else if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
         setSettingsOpen((v) => !v);
-      } else if (e.key === 'Escape' && newProjectOpen) {
-        setNewProjectOpen(false);
+      } else if (e.key === 'Escape') {
+        if (projectToDelete) setProjectToDelete(null);
+        else if (newProjectOpen) setNewProjectOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [newProjectOpen]);
+  }, [newProjectOpen, projectToDelete]);
 
   const toggleTheme = () => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
 
@@ -195,7 +199,10 @@ export function App() {
       id: `sec_${s.id}`,
       label: s.title,
       category: 'Section',
-      onSelect: () => setActiveTab('editor')
+      onSelect: () => {
+        setEditorInitialSectionId(s.id);
+        setActiveTab('editor');
+      }
     }));
     return [...base, ...refItems, ...noteItems, ...secItems];
   }, [project]);
@@ -209,10 +216,23 @@ export function App() {
     return map;
   }, [project]);
 
-  if (loading || !project) {
+  if (loading) {
     return (
       <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)' }}>
         Loading workspace...
+      </div>
+    );
+  }
+
+  if (!project) {
+    return (
+      <div className="stack" style={{ padding: 40, maxWidth: 460, margin: '60px auto', textAlign: 'center', alignItems: 'center' }}>
+        <div className="alert alert-error" style={{ width: '100%' }}>
+          {loadError ?? 'Unable to load workspace.'}
+        </div>
+        <button className="btn btn-primary" onClick={() => void reloadWorkspace()}>
+          Retry Loading Workspace
+        </button>
       </div>
     );
   }
@@ -441,6 +461,7 @@ export function App() {
         <main className="content-scroll">
           {activeTab === 'library' && (
             <LibraryView
+              projectId={project.id}
               references={project.references}
               noteCards={project.noteCards}
               sections={project.sections}
@@ -451,6 +472,9 @@ export function App() {
               onMergeDuplicates={mergeDuplicateReferences}
               onRestoreReferenceSnapshot={restoreReferenceSnapshot}
               onAddExistingReference={addExistingReference}
+              onAddExistingReferencesBatch={async (refs) => {
+                await addReferencesBatch(refs);
+              }}
               onImportBibTeX={importBibTeX}
               onRemoveReference={removeReference}
               onOpenNotesForRef={(refId) => {
@@ -527,7 +551,8 @@ export function App() {
               project={project}
               onAddNoteRelation={addNoteRelation}
               onCreateSectionFromGraph={async (title, cardIds) => {
-                await addSectionFromGraph(title, cardIds);
+                const newSecId = await addSectionFromGraph(title, cardIds);
+                if (newSecId) setEditorInitialSectionId(newSecId);
                 setActiveTab('editor');
               }}
               onInsertNotesIntoSection={async (sectionId, cardIds) => {
@@ -686,9 +711,14 @@ export function App() {
       )}
 
       {projectToDelete && (
-        <div className="modal-backdrop" onClick={() => setProjectToDelete(null)}>
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setProjectToDelete(null)}
+        >
           <div
-            className="modal-card stack"
+            className="modal-panel stack"
             style={{ maxWidth: 420 }}
             onClick={(e) => e.stopPropagation()}
           >

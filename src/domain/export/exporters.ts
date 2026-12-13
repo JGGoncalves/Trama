@@ -11,7 +11,10 @@ import {
 } from '../citation/citationFormatter';
 import {
   extractMediaListsFromSections,
-  markdownLatexToLaTeX
+  isLikelyInlineMath,
+  latexMathToTypstMath,
+  markdownLatexToLaTeX,
+  resolveMediaCrossReferences
 } from '../editor/markdownLatex';
 import {
   NOTE_CARD_TYPE_LABELS,
@@ -31,44 +34,48 @@ const BIBTEX_TYPE_MAP: Record<ReferenceType, string> = {
 };
 
 function escapeBibTeX(value: string): string {
-  return value.replace(/[{}]/g, (ch) => (ch === '{' ? '\\{' : '\\}'));
+  return value
+    .replace(/[{}]/g, (ch) => (ch === '{' ? '\\{' : '\\}'))
+    .replace(/([%&#_])/g, '\\$1');
 }
 
 export function referenceToBibTeX(ref: Reference): string {
   const entryType = BIBTEX_TYPE_MAP[ref.type];
-  const fields: Array<[string, string]> = [
-    ['title', ref.title],
-    ['author', ref.authors.join(' and ')],
-    ['year', String(ref.year)]
+  const fields: Array<[string, string, boolean]> = [
+    ['title', ref.title, false],
+    ['author', ref.authors.join(' and '), false],
+    ['year', String(ref.year), true]
   ];
 
   if (ref.venue) {
     const venueField =
       ref.type === 'artigo'
         ? 'journal'
-        : ref.type === 'livro' || ref.type === 'capitulo'
-          ? 'publisher'
-          : 'howpublished';
-    fields.push([venueField, ref.venue]);
+        : ref.type === 'capitulo'
+          ? 'booktitle'
+          : ref.type === 'livro'
+            ? 'publisher'
+            : 'howpublished';
+    fields.push([venueField, ref.venue, false]);
   }
 
   if (ref.identifier) {
     const idLower = ref.identifier.toLowerCase();
     if (idLower.startsWith('http://') || idLower.startsWith('https://')) {
-      fields.push(['url', ref.identifier]);
+      fields.push(['url', ref.identifier, true]);
     } else if (idLower.startsWith('10.') || idLower.includes('doi.org')) {
-      fields.push(['doi', ref.identifier]);
+      fields.push(['doi', ref.identifier, true]);
     } else {
-      fields.push(['isbn', ref.identifier]);
+      fields.push(['isbn', ref.identifier, true]);
     }
   }
 
   if (ref.tags.length > 0) {
-    fields.push(['keywords', ref.tags.join(', ')]);
+    fields.push(['keywords', ref.tags.join(', '), false]);
   }
 
   const body = fields
-    .map(([key, val]) => `  ${key} = {${escapeBibTeX(val)}}`)
+    .map(([key, val, raw]) => `  ${key} = {${raw ? val : escapeBibTeX(val)}}`)
     .join(',\n');
 
   return `@${entryType}{${ref.citeKey},\n${body}\n}`;
@@ -90,14 +97,22 @@ export function exportProjectToMarkdown(
     parts.push('', project.description.trim());
   }
 
+  const mediaLists = extractMediaListsFromSections(orderedSections);
+
   for (const section of orderedSections) {
     parts.push('', `## ${formatSectionHeading(section.title, section.order, style)}`);
     if (section.content.trim()) {
-      parts.push('', section.content.trim());
+      const resolved = resolveMediaCrossReferences(section.content.trim(), mediaLists, style)
+        .replace(/^=====\s+/gm, '##### ')
+        .replace(/^====\s+/gm, '#### ')
+        .replace(/^===\s+/gm, '### ')
+        .replace(/^==\s+/gm, '## ')
+        .replace(/^=\s+/gm, '# ')
+        .replace(/^#pagebreak\(\)\s*$/gim, '---pagebreak---');
+      parts.push('', resolved);
     }
   }
 
-  const mediaLists = extractMediaListsFromSections(orderedSections);
   const mediaHeadings = getMediaListHeadings(style);
 
   if (mediaLists.figures.length > 0) {
@@ -186,18 +201,19 @@ export function exportProjectToLaTeX(
   style: CitationStyle = 'abnt'
 ): string {
   const orderedSections = [...project.sections].sort((a, b) => a.order - b.order);
+  const mediaLists = extractMediaListsFromSections(orderedSections);
   const meta = getCslStyleMeta(style);
   const sectionCmd = meta.numberedHeadings ? 'section' : 'section*';
   const body = orderedSections
     .map((sec) => {
-      const secBody = sec.content.trim()
-        ? markdownLatexToLaTeX(sec.content.trim())
+      const resolved = resolveMediaCrossReferences(sec.content.trim(), mediaLists, style);
+      const secBody = resolved
+        ? markdownLatexToLaTeX(resolved)
         : '% Section in progress';
       return `\\${sectionCmd}{${escapeLaTeX(sec.title)}}\n${secBody}`;
     })
     .join('\n\n');
 
-  const mediaLists = extractMediaListsFromSections(orderedSections);
   const extraLists: string[] = [];
   if (mediaLists.figures.length > 0) extraLists.push('\\listoffigures');
   if (mediaLists.tables.length > 0) extraLists.push('\\listoftables');
@@ -475,12 +491,13 @@ function formatTypstInline(
     })
     .replace(/\$\$([^$]+)\$\$/g, (_m, inner: string) => {
       const idx = tokens.length;
-      tokens.push(`$ ${inner.trim()} $`);
+      tokens.push(`$ ${latexMathToTypstMath(inner)} $`);
       return `@@TYPSTTOK${idx}@@`;
     })
-    .replace(/\$([^$]+)\$/g, (_m, inner: string) => {
+    .replace(/\$([^$\n]+)\$/g, (full, inner: string) => {
+      if (!isLikelyInlineMath(inner)) return full;
       const idx = tokens.length;
-      tokens.push(`$${inner.trim()}$`);
+      tokens.push(`$${latexMathToTypstMath(inner)}$`);
       return `@@TYPSTTOK${idx}@@`;
     })
     .replace(/\*\*([^*]+)\*\*/g, (_m, inner: string) => {
@@ -551,10 +568,31 @@ function markdownToTypstBody(
       continue;
     }
 
-    // Table: Caption | Note: ...
-    const tblMetaMatch = /^Table:\s*(.+)$/i.exec(trimmed);
+    // Display math block $$...$$ (single or multi-line)
+    if (trimmed.startsWith('$$')) {
+      if (trimmed.endsWith('$$') && trimmed.length > 4) {
+        out.push(`$ ${latexMathToTypstMath(trimmed.slice(2, -2))} $`);
+        continue;
+      }
+      const mathLines: string[] = [trimmed.slice(2)];
+      idx += 1;
+      while (idx < lines.length) {
+        const cur = (lines[idx] ?? '').trim();
+        if (cur.endsWith('$$')) {
+          mathLines.push(cur.slice(0, -2));
+          break;
+        }
+        mathLines.push(lines[idx] ?? '');
+        idx += 1;
+      }
+      out.push(`$ ${latexMathToTypstMath(mathLines.join('\n'))} $`);
+      continue;
+    }
+
+    // Table/Tabela: Caption | Note/Fonte/Source: ...
+    const tblMetaMatch = /^(?:Table|Tabela):\s*(.+)$/i.exec(trimmed);
     if (tblMetaMatch) {
-      const parts = tblMetaMatch[1]!.split(/\s*\|\s*Note:\s*/i);
+      const parts = tblMetaMatch[1]!.split(/\s*\|\s*(?:Note|Fonte|Source)\s*:\s*/i);
       pendingTableCaption = parts[0]?.trim() || null;
       pendingTableNote = parts[1]?.trim() || null;
       continue;
@@ -660,6 +698,10 @@ function markdownToTypstBody(
       out.push(`== ${escapeTypst(trimmed.replace(/^(?:##|==)\s+/, ''))}`);
       continue;
     }
+    if (trimmed.startsWith('# ') || trimmed.startsWith('= ')) {
+      out.push(`== ${escapeTypst(trimmed.replace(/^(?:#|=)\s+/, ''))}`);
+      continue;
+    }
     if (trimmed.startsWith('> ')) {
       const rawQuote =
         style === 'apa'
@@ -758,12 +800,15 @@ export function exportProjectToTypst(
     nativeBibStyle === 'apa' ? 'apa' : nativeBibStyle === 'abnt.csl' ? 'abnt' : style;
   const isApa = effectiveStyle === 'apa';
 
+  const mediaLists = extractMediaListsFromSections(orderedSections);
+
   const body = orderedSections
     .map((sec) => {
+      const withCrossRefs = resolveMediaCrossReferences(sec.content, mediaLists, effectiveStyle);
       const rendered = nativeBibStyle
-        ? sec.content
+        ? withCrossRefs
         : renderTextWithCitationStyle(
-            sec.content,
+            withCrossRefs,
             project.references,
             style,
             new Map(numericOrder)
@@ -896,12 +941,44 @@ export function parseProjectJson(raw: string): ResearchProject {
   if (
     candidate.schemaVersion !== 1 ||
     typeof candidate.id !== 'string' ||
+    !candidate.id.trim() ||
     typeof candidate.title !== 'string' ||
     !Array.isArray(candidate.references) ||
     !Array.isArray(candidate.noteCards) ||
     !Array.isArray(candidate.sections)
   ) {
     throw new Error('Incompatible or incomplete project schema.');
+  }
+
+  const validRefs = candidate.references.every(
+    (r) =>
+      Boolean(r) &&
+      typeof r === 'object' &&
+      typeof r.id === 'string' &&
+      typeof r.title === 'string' &&
+      typeof r.citeKey === 'string' &&
+      Array.isArray(r.authors) &&
+      typeof r.year === 'number'
+  );
+  const validCards = candidate.noteCards.every(
+    (c) =>
+      Boolean(c) &&
+      typeof c === 'object' &&
+      typeof c.id === 'string' &&
+      typeof c.content === 'string' &&
+      Array.isArray(c.concepts)
+  );
+  const validSections = candidate.sections.every(
+    (s) =>
+      Boolean(s) &&
+      typeof s === 'object' &&
+      typeof s.id === 'string' &&
+      typeof s.title === 'string' &&
+      typeof s.content === 'string' &&
+      Array.isArray(s.links)
+  );
+  if (!validRefs || !validCards || !validSections) {
+    throw new Error('Corrupted project entries in references, noteCards, or sections.');
   }
 
   const project = candidate as ResearchProject;

@@ -9,18 +9,18 @@ const METHODOLOGY_RE =
   /\b(method|methodology|sample|interview|interviews|case study|survey|data collection|protocol|metodologia|entrevista|amostra|estudo de caso|questionário|coleta de dados)\b/i;
 
 const EMPIRICAL_RE =
-  /\b(findings|results|evidence|we found|our data|table \d|figure \d|statistically|achados|resultados|evidência|constatamos|tabela \d|figura \d)\b/i;
+  /\b(finding|findings|result|results|evidence|we found|our data|table \d|figure \d|statistically|achado|achados|resultado|resultados|evidência|evidências|constatamos|tabela \d|figura \d)\b/i;
 
 const COUNTER_RE =
-  /\b(limitation|limitations|however|contrary|contradicts|although|nevertheless|despite|limitação|limitações|entretanto|contudo|contradiz|apesar de)\b/i;
+  /\b(limitation|limitations|however|contrary|contradicts|although|nevertheless|despite|caveat|drawback|limitação|limitações|entretanto|contudo|contradiz|apesar de)\b/i;
 
 export function classifyHighlightedText(text: string): HighlightClassification {
   const clean = text.trim();
 
-  if (METHODOLOGY_RE.test(clean)) {
+  if (COUNTER_RE.test(clean)) {
     return {
-      suggestedType: 'metodologia',
-      reason: 'Excerpt describes methods, sampling, interviews, or data collection.'
+      suggestedType: 'contra_argumento',
+      reason: 'Excerpt indicates a caveat, limitation, or counter-argument.'
     };
   }
 
@@ -31,10 +31,10 @@ export function classifyHighlightedText(text: string): HighlightClassification {
     };
   }
 
-  if (COUNTER_RE.test(clean)) {
+  if (METHODOLOGY_RE.test(clean)) {
     return {
-      suggestedType: 'contra_argumento',
-      reason: 'Excerpt indicates a caveat, limitation, or counter-argument.'
+      suggestedType: 'metodologia',
+      reason: 'Excerpt describes methods, sampling, interviews, or data collection.'
     };
   }
 

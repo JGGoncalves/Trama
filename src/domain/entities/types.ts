@@ -286,6 +286,8 @@ export function createReference(input: CreateReferenceInput): Reference {
     abstract: input.abstract?.trim() || undefined,
     notes: input.notes?.trim() || undefined,
     tags: normalizeTags(input.tags ?? []),
+    readingStatus: input.readingStatus,
+    relevance: input.relevance,
     createdAt: now,
     updatedAt: now
   };

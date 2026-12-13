@@ -21,19 +21,34 @@ const BIBTEX_TO_REF_TYPE: Record<string, ReferenceType> = {
   inproceedings: 'artigo'
 };
 
-function extractBalancedBlock(input: string, startBraceIdx: number): { content: string; endIdx: number } | null {
+function extractBalancedBlock(
+  input: string,
+  startIdx: number,
+  openCh = '{',
+  closeCh = '}'
+): { content: string; endIdx: number } | null {
   let depth = 0;
-  for (let i = startBraceIdx; i < input.length; i++) {
+  for (let i = startIdx; i < input.length; i++) {
     const ch = input[i];
-    if (ch === '{') depth += 1;
-    else if (ch === '}') {
+    const escaped = i > 0 && input[i - 1] === '\\';
+    if (escaped) continue;
+    if (ch === openCh) depth += 1;
+    else if (ch === closeCh) {
       depth -= 1;
       if (depth === 0) {
-        return { content: input.slice(startBraceIdx + 1, i), endIdx: i };
+        return { content: input.slice(startIdx + 1, i), endIdx: i };
       }
     }
   }
   return null;
+}
+
+function stripProtectingBraces(raw: string): string {
+  return raw
+    .replace(/\\([{}])/g, '$1')
+    .replace(/[{}]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function parseBibFields(body: string): Record<string, string> {
@@ -55,14 +70,20 @@ function parseBibFields(body: string): Record<string, string> {
     let value = '';
     const opener = body[i];
     if (opener === '{') {
-      const block = extractBalancedBlock(body, i);
+      const block = extractBalancedBlock(body, i, '{', '}');
       if (!block) break;
       value = block.content;
       i = block.endIdx + 1;
     } else if (opener === '"') {
-      const closeQuote = body.indexOf('"', i + 1);
+      let closeQuote = -1;
+      for (let j = i + 1; j < body.length; j += 1) {
+        if (body[j] === '"' && body[j - 1] !== '\\') {
+          closeQuote = j;
+          break;
+        }
+      }
       if (closeQuote === -1) break;
-      value = body.slice(i + 1, closeQuote);
+      value = body.slice(i + 1, closeQuote).replace(/\\"/g, '"');
       i = closeQuote + 1;
     } else {
       const nextComma = body.indexOf(',', i);
@@ -72,7 +93,7 @@ function parseBibFields(body: string): Record<string, string> {
     }
 
     if (key) {
-      fields[key] = value.replace(/\s+/g, ' ').replace(/\\([{}])/g, '$1').trim();
+      fields[key] = stripProtectingBraces(value);
     }
   }
 
@@ -88,14 +109,21 @@ export function parseBibTeX(rawBib: string): BibTeXImportResult {
     const atIdx = rawBib.indexOf('@', cursor);
     if (atIdx === -1) break;
 
-    const braceIdx = rawBib.indexOf('{', atIdx);
-    if (braceIdx === -1) break;
+    const headerMatch = /^([a-zA-Z]+)\s*([{(])/.exec(rawBib.slice(atIdx + 1));
+    if (!headerMatch) {
+      cursor = atIdx + 1;
+      continue;
+    }
 
-    const entryType = rawBib.slice(atIdx + 1, braceIdx).trim().toLowerCase();
-    const block = extractBalancedBlock(rawBib, braceIdx);
+    const entryType = headerMatch[1]!.toLowerCase();
+    const openCh = headerMatch[2]!;
+    const closeCh = openCh === '(' ? ')' : '}';
+    const delimIdx = atIdx + 1 + headerMatch[0].length - 1;
+    const block = extractBalancedBlock(rawBib, delimIdx, openCh, closeCh);
     if (!block) {
-      warnings.push(`Entrada @${entryType} malformada (chaves não fechadas).`);
-      break;
+      warnings.push(`Entrada @${entryType} malformada (delimitadores não fechados).`);
+      cursor = delimIdx + 1;
+      continue;
     }
 
     cursor = block.endIdx + 1;
@@ -118,13 +146,14 @@ export function parseBibTeX(rawBib: string): BibTeXImportResult {
       continue;
     }
 
-    const authorsRaw = fields['author'] ?? fields['editor'] ?? 'Autor não informado';
+    const authorsRaw = fields['author'] ?? fields['editor'] ?? 'Unknown Author';
     const authors = authorsRaw
       .split(/\s+and\s+/i)
       .map((a) => a.trim())
       .filter(Boolean);
 
-    const yearParsed = Number.parseInt(fields['year'] ?? '', 10);
+    const yearMatch = (fields['year'] ?? fields['date'] ?? '').match(/\b(19\d{2}|20\d{2})\b/);
+    const yearParsed = yearMatch?.[1] ? Number.parseInt(yearMatch[1], 10) : NaN;
     const year = Number.isInteger(yearParsed) ? yearParsed : new Date().getFullYear();
 
     const tags = (fields['keywords'] ?? '')

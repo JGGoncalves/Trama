@@ -103,6 +103,41 @@ export class ProjectRepository {
     });
   }
 
+  async addReferencesBatch(
+    project: ResearchProject,
+    candidates: Reference[]
+  ): Promise<{
+    project: ResearchProject;
+    added: Reference[];
+    skippedDuplicates: string[];
+  }> {
+    const added: Reference[] = [];
+    const skippedDuplicates: string[] = [];
+    const pool = [...project.references];
+
+    for (const candidate of candidates) {
+      const dup = findDuplicateReference(candidate, pool);
+      if (dup && dup.reason !== 'citeKey') {
+        skippedDuplicates.push(`${candidate.citeKey} (@${dup.existing.citeKey})`);
+        continue;
+      }
+      const uniqueKey = disambiguateCiteKey(
+        candidate.citeKey,
+        pool.map((r) => r.citeKey)
+      );
+      const item = { ...candidate, citeKey: uniqueKey };
+      added.push(item);
+      pool.unshift(item);
+    }
+
+    const updated =
+      added.length > 0
+        ? await this.save({ ...project, references: [...added, ...project.references] })
+        : project;
+
+    return { project: updated, added, skippedDuplicates };
+  }
+
   async importBibTeX(
     project: ResearchProject,
     rawBib: string
@@ -113,38 +148,27 @@ export class ProjectRepository {
     warnings: string[];
   }> {
     const parsed = parseBibTeX(rawBib);
-    const added: Reference[] = [];
-    const skippedDuplicates: string[] = [];
-    const pool = [...project.references];
-
-    for (const candidate of parsed.references) {
-      const dup = findDuplicateReference(candidate, pool);
-      if (dup) {
-        skippedDuplicates.push(`${candidate.citeKey} (duplicata de @${dup.existing.citeKey})`);
-        continue;
-      }
-      added.push(candidate);
-      pool.unshift(candidate);
-    }
-
-    const updated =
-      added.length > 0
-        ? await this.save({ ...project, references: [...added, ...project.references] })
-        : project;
+    const batch = await this.addReferencesBatch(project, parsed.references);
 
     return {
-      project: updated,
-      addedCount: added.length,
-      skippedDuplicates,
+      project: batch.project,
+      addedCount: batch.added.length,
+      skippedDuplicates: batch.skippedDuplicates.map((s) => `duplicata ${s}`),
       warnings: parsed.warnings
     };
   }
 
   async removeReference(project: ResearchProject, referenceId: string): Promise<ResearchProject> {
+    const removedCardIds = new Set(
+      project.noteCards.filter((c) => c.referenceId === referenceId).map((c) => c.id)
+    );
     return this.save({
       ...project,
       references: project.references.filter((r) => r.id !== referenceId),
       noteCards: project.noteCards.filter((c) => c.referenceId !== referenceId),
+      noteRelations: (project.noteRelations ?? []).filter(
+        (rel) => !removedCardIds.has(rel.sourceCardId) && !removedCardIds.has(rel.targetCardId)
+      ),
       sections: project.sections.map((s) => ({
         ...s,
         links: s.links.filter((l) => l.referenceId !== referenceId)
@@ -176,8 +200,8 @@ export class ProjectRepository {
           venue: patch.venue !== undefined ? patch.venue.trim() || undefined : r.venue,
           abstract: patch.abstract !== undefined ? patch.abstract.trim() || undefined : r.abstract,
           notes: patch.notes !== undefined ? patch.notes.trim() || undefined : r.notes,
-          readingStatus: patch.readingStatus !== undefined ? patch.readingStatus : r.readingStatus,
-          relevance: patch.relevance !== undefined ? patch.relevance : r.relevance,
+          readingStatus: 'readingStatus' in patch ? patch.readingStatus : r.readingStatus,
+          relevance: 'relevance' in patch ? patch.relevance : r.relevance,
           tags: nextTags,
           updatedAt: now
         };
@@ -305,6 +329,9 @@ export class ProjectRepository {
     return this.save({
       ...project,
       noteCards: project.noteCards.filter((c) => c.id !== noteCardId),
+      noteRelations: (project.noteRelations ?? []).filter(
+        (rel) => rel.sourceCardId !== noteCardId && rel.targetCardId !== noteCardId
+      ),
       sections: project.sections.map((s) => ({
         ...s,
         links: s.links.filter((l) => l.noteCardId !== noteCardId)
@@ -357,6 +384,8 @@ export class ProjectRepository {
     if (!keepRef || !dropRef) return project;
 
     const mergedTags = normalizeTags([...keepRef.tags, ...dropRef.tags]);
+    const escapedDropKey = dropRef.citeKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const citeReplaceRegex = new RegExp(`@${escapedDropKey}(?![a-zA-Z0-9_-])`, 'gi');
     const now = new Date().toISOString();
     return this.save({
       ...project,
@@ -370,6 +399,9 @@ export class ProjectRepository {
                 pdfUrl: r.pdfUrl ?? dropRef.pdfUrl,
                 venue: r.venue ?? dropRef.venue,
                 abstract: r.abstract ?? dropRef.abstract,
+                notes: r.notes ?? dropRef.notes,
+                readingStatus: r.readingStatus ?? dropRef.readingStatus,
+                relevance: r.relevance ?? dropRef.relevance,
                 tags: mergedTags,
                 updatedAt: now
               }
@@ -378,16 +410,22 @@ export class ProjectRepository {
       noteCards: project.noteCards.map((c) =>
         c.referenceId === dropRefId ? { ...c, referenceId: keepRefId, updatedAt: now } : c
       ),
-      sections: project.sections.map((s) => ({
-        ...s,
-        content: s.content.replace(
-          new RegExp(`\\[@${dropRef.citeKey}\\b`, 'gi'),
-          `[@${keepRef.citeKey}`
-        ),
-        links: s.links.map((l) =>
-          l.referenceId === dropRefId ? { ...l, referenceId: keepRefId } : l
-        )
-      }))
+      sections: project.sections.map((s) => {
+        const seenLinks = new Set<string>();
+        const dedupedLinks = s.links
+          .map((l) => (l.referenceId === dropRefId ? { ...l, referenceId: keepRefId } : l))
+          .filter((l) => {
+            const k = `${l.referenceId}::${l.noteCardId ?? ''}`;
+            if (seenLinks.has(k)) return false;
+            seenLinks.add(k);
+            return true;
+          });
+        return {
+          ...s,
+          content: s.content.replace(citeReplaceRegex, `@${keepRef.citeKey}`),
+          links: dedupedLinks
+        };
+      })
     });
   }
 

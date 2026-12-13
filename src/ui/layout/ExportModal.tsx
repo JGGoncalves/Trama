@@ -66,19 +66,20 @@ async function triggerDownload(
   mimeType: string,
   onStatus?: (msg: string) => void,
   onError?: (msg: string) => void
-) {
+): Promise<boolean> {
   if (isTauriDesktop()) {
     try {
       const savedPath = await saveDesktopFileWithDialog(filename, content);
       if (savedPath) {
         onStatus?.(`Saved to ${savedPath}`);
-      } else {
-        onStatus?.('Save cancelled.');
+        return true;
       }
+      onStatus?.('Save cancelled.');
+      return false;
     } catch (err) {
       onError?.(err instanceof Error ? err.message : 'Failed to save file.');
+      return false;
     }
-    return;
   }
   const blob = content instanceof Blob ? content : new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
@@ -88,6 +89,7 @@ async function triggerDownload(
   a.click();
   URL.revokeObjectURL(url);
   onStatus?.(`Exported ${filename}`);
+  return true;
 }
 
 export function ExportModal({
@@ -105,6 +107,8 @@ export function ExportModal({
   const [showMoreFormats, setShowMoreFormats] = useState(false);
   const [previewTab, setPreviewTab] = useState<'typ' | 'md' | 'bib' | 'json'>('typ');
   const [docxBusy, setDocxBusy] = useState(false);
+  const [zipBusy, setZipBusy] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
@@ -210,16 +214,20 @@ export function ExportModal({
 
   async function handleExportDocx() {
     setDocxBusy(true);
+    setError(null);
+    setStatus(null);
     try {
-      const blob = await exportProjectToDocxBlob(project, citationStyle);
-      await triggerDownload(
+      const blob = await exportProjectToDocxBlob(effectiveTypstProject, citationStyle);
+      const saved = await triggerDownload(
         `trama-manuscript-${citationStyle}.docx`,
         blob,
         'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         setStatus,
         setError
       );
-      setStatus(`Word (.docx) exported in ${citationStyle.toUpperCase()} format.`);
+      if (saved && !isTauriDesktop()) {
+        setStatus(`Word (.docx) exported in ${citationStyle.toUpperCase()} format.`);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to generate .docx.');
     } finally {
@@ -228,39 +236,50 @@ export function ExportModal({
   }
 
   async function handleExportZipBundle() {
-    const encoder = new TextEncoder();
-    const assetUris = extractAssetUrisFromProjectTexts(project.sections.map((s) => s.content));
-    const rewriteAssets = (text: string) =>
-      text.replace(new RegExp(`${TRAMA_ASSET_PREFIX}([a-zA-Z0-9_.-]+)`, 'g'), 'assets/$1');
+    setZipBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const encoder = new TextEncoder();
+      const assetUris = extractAssetUrisFromProjectTexts(project.sections.map((s) => s.content));
+      const rewriteAssets = (text: string) =>
+        text.replace(new RegExp(`${TRAMA_ASSET_PREFIX}([a-zA-Z0-9_.-]+)`, 'g'), 'assets/$1');
 
-    const entries: ZipEntryInput[] = [
-      { name: 'trama-manuscript.typ', data: encoder.encode(typContent) },
-      { name: 'trama-manuscript.md', data: encoder.encode(rewriteAssets(mdContent)) },
-      { name: 'trama-manuscript.tex', data: encoder.encode(rewriteAssets(texContent)) },
-      { name: 'trama-references.bib', data: encoder.encode(bibContent) },
-      { name: 'abnt.csl', data: encoder.encode(abntCslRaw) },
-      { name: 'trama-references.ris', data: encoder.encode(risContent) },
-      { name: 'trama-references.csl.json', data: encoder.encode(cslJsonContent) },
-      { name: 'trama-notes.md', data: encoder.encode(cardsMdContent) },
-      { name: 'trama-project.json', data: encoder.encode(jsonContent) }
-    ];
+      const entries: ZipEntryInput[] = [
+        { name: 'trama-manuscript.typ', data: encoder.encode(typContent) },
+        { name: 'trama-manuscript.md', data: encoder.encode(rewriteAssets(mdContent)) },
+        { name: 'trama-manuscript.tex', data: encoder.encode(rewriteAssets(texContent)) },
+        { name: 'trama-references.bib', data: encoder.encode(bibContent) },
+        { name: 'abnt.csl', data: encoder.encode(abntCslRaw) },
+        { name: 'trama-references.ris', data: encoder.encode(risContent) },
+        { name: 'trama-references.csl.json', data: encoder.encode(cslJsonContent) },
+        { name: 'trama-notes.md', data: encoder.encode(cardsMdContent) },
+        { name: 'trama-project.json', data: encoder.encode(jsonContent) }
+      ];
 
-    for (const uri of assetUris) {
-      const asset = await readImageAssetBytes(uri);
-      if (asset) {
-        entries.push({ name: `assets/${asset.fileName}`, data: asset.bytes });
+      for (const uri of assetUris) {
+        const asset = await readImageAssetBytes(uri);
+        if (asset) {
+          entries.push({ name: `assets/${asset.fileName}`, data: asset.bytes });
+        }
       }
-    }
 
-    const zipBlob = buildZipBlob(entries);
-    await triggerDownload(
-      `trama-bundle-${citationStyle}.zip`,
-      zipBlob,
-      'application/zip',
-      setStatus,
-      setError
-    );
-    setStatus(`Portable bundle (.zip) exported with ${entries.length} file(s).`);
+      const zipBlob = buildZipBlob(entries);
+      const saved = await triggerDownload(
+        `trama-bundle-${citationStyle}.zip`,
+        zipBlob,
+        'application/zip',
+        setStatus,
+        setError
+      );
+      if (saved && !isTauriDesktop()) {
+        setStatus(`Portable bundle (.zip) exported with ${entries.length} file(s).`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to generate .zip bundle.');
+    } finally {
+      setZipBusy(false);
+    }
   }
 
   return (
@@ -282,9 +301,17 @@ export function ExportModal({
             className="card row"
             style={{ justifyContent: 'space-between', background: 'var(--bg-page)', padding: 10 }}
           >
-            <div style={{ flex: 1 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
               <strong style={{ fontSize: 12.5 }}>Desktop Workspace (library / notes / editor)</strong>
-              {workspacePath && <div className="topbar-meta mono">{workspacePath}</div>}
+              {workspacePath && (
+                <div
+                  className="topbar-meta mono"
+                  style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                  title={workspacePath}
+                >
+                  {workspacePath}
+                </div>
+              )}
             </div>
             <button className="btn btn-sm" onClick={() => openDesktopWorkspaceFolder()}>
               <FolderOpen size={14} />
@@ -300,9 +327,11 @@ export function ExportModal({
           );
           const unresolvedKeys = new Set<string>();
           for (const sec of project.sections) {
-            const matches = sec.content.matchAll(/\[@([a-zA-Z0-9_-]+)/g);
+            const matches = sec.content.matchAll(/\[@([a-zA-Z0-9_:-]+)/g);
             for (const m of matches) {
-              if (m[1] && !refKeys.has(m[1])) unresolvedKeys.add(m[1]);
+              const key = m[1];
+              if (!key || /^(?:fig|tbl|eq):/i.test(key)) continue;
+              if (!refKeys.has(key)) unresolvedKeys.add(key);
             }
           }
           const totalWords = project.sections.reduce(
@@ -381,13 +410,17 @@ export function ExportModal({
               setError(null);
               setStatus(null);
               if (isDesktop && engines?.typst) {
-                const res = await compileDesktopTypstToPdf(
-                  typContent,
-                  bibContent,
-                  `trama-manuscript-${citationStyle}.pdf`
-                );
-                if (res?.ok) setStatus(res.message);
-                else if (res) setError(res.message);
+                try {
+                  const res = await compileDesktopTypstToPdf(
+                    typContent,
+                    bibContent,
+                    `trama-manuscript-${citationStyle}.pdf`
+                  );
+                  if (res?.ok) setStatus(res.message);
+                  else if (res) setError(res.message);
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                }
               } else {
                 await printDesktopOrWebWindow();
               }
@@ -525,11 +558,12 @@ export function ExportModal({
               </button>
               <button
                 className="btn btn-sm"
+                disabled={zipBusy}
                 onClick={handleExportZipBundle}
                 title="Export manuscript, bibliography, notes, and embedded images in one .zip"
               >
                 <Download size={13} />
-                Bundle (.zip)
+                {zipBusy ? 'Packing...' : 'Bundle (.zip)'}
               </button>
             </div>
           )}
@@ -614,16 +648,33 @@ export function ExportModal({
               />
             </label>
           </div>
-          <button
-            className="btn btn-sm btn-danger"
-            onClick={async () => {
-              await onResetToSeed();
-              setStatus('Workspace reset to sample data.');
-            }}
-          >
-            <RotateCcw size={14} />
-            Reset Sample Data
-          </button>
+          <div className="row" style={{ gap: 6 }}>
+            {confirmReset ? (
+              <>
+                <button
+                  className="btn btn-sm btn-danger"
+                  onClick={async () => {
+                    setConfirmReset(false);
+                    await onResetToSeed();
+                    setStatus('Workspace reset to sample data.');
+                  }}
+                >
+                  Confirm Reset
+                </button>
+                <button className="btn btn-sm" onClick={() => setConfirmReset(false)}>
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button
+                className="btn btn-sm btn-danger"
+                onClick={() => setConfirmReset(true)}
+              >
+                <RotateCcw size={14} />
+                Reset Sample Data
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

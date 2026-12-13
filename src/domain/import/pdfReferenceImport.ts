@@ -75,8 +75,8 @@ export async function extractReferenceFromPdfBuffer(
 
   // Try resolving official metadata if a DOI is present on page 1
   const doiMatch = page1Text.match(/\b(10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+)\b/);
-  if (doiMatch?.[1]) {
-    const cleanDoi = doiMatch[1].replace(/[.,;)]+$/, '');
+  const cleanDoi = doiMatch?.[1] ? doiMatch[1].replace(/[.,;)]+$/, '') : undefined;
+  if (cleanDoi) {
     try {
       return await fetchReferenceByDoi(cleanDoi, fetchFn);
     } catch {
@@ -101,7 +101,7 @@ export async function extractReferenceFromPdfBuffer(
     authors: authors.length > 0 ? authors : ['Unknown Author'],
     year,
     type: 'artigo',
-    identifier: arxivId ? `arXiv:${arxivId}` : doiMatch?.[1],
+    identifier: arxivId ? `arXiv:${arxivId}` : cleanDoi,
     pdfUrl: arxivId ? `https://arxiv.org/pdf/${arxivId}.pdf` : undefined,
     venue: arxivId ? 'arXiv Preprint' : undefined,
     tags: ['pdf-import']

@@ -50,13 +50,27 @@ function parseFrontmatter(raw: string): ParsedFrontmatter {
     return { fields: {}, listFields: {}, body: normalized };
   }
 
-  const endIdx = normalized.indexOf('\n---\n', 4);
+  let endIdx = -1;
+  let bodyStart = -1;
+  if (normalized.startsWith('---\n---\n') || normalized === '---\n---') {
+    endIdx = 3;
+    bodyStart = normalized.length >= 8 ? 8 : normalized.length;
+  } else {
+    const midIdx = normalized.indexOf('\n---\n', 4);
+    if (midIdx !== -1) {
+      endIdx = midIdx;
+      bodyStart = midIdx + 5;
+    } else if (normalized.endsWith('\n---')) {
+      endIdx = normalized.length - 4;
+      bodyStart = normalized.length;
+    }
+  }
   if (endIdx === -1) {
     return { fields: {}, listFields: {}, body: normalized };
   }
 
   const yamlBlock = normalized.slice(4, endIdx);
-  const body = normalized.slice(endIdx + 5);
+  const body = normalized.slice(bodyStart);
   const fields: Record<string, string> = {};
   const listFields: Record<string, string[]> = {};
 
@@ -86,7 +100,7 @@ function parseFrontmatter(raw: string): ParsedFrontmatter {
       continue;
     }
 
-    if (val.startsWith('[') && val.endsWith(']')) {
+    if (val.startsWith('[') && val.endsWith(']') && !val.startsWith('[[')) {
       listFields[key] = val
         .slice(1, -1)
         .split(',')
@@ -100,17 +114,25 @@ function parseFrontmatter(raw: string): ParsedFrontmatter {
   return { fields, listFields, body };
 }
 
+function splitInlineTagsField(val?: string): string[] {
+  if (!val) return [];
+  return val
+    .split(/[,;]|\s+/)
+    .map((s) => s.trim().replace(/^#/, '').replace(/[-_]/g, ' '))
+    .filter(Boolean);
+}
+
 function extractInlineTags(body: string): string[] {
-  const matches = body.match(/(^|\s)#([a-zA-Z0-9À-ÿ_-]+)/g) ?? [];
+  const matches = body.match(/(^|\s)#([a-zA-Z0-9À-ÿ_-]+(?:\/[a-zA-Z0-9À-ÿ_-]+)*)/g) ?? [];
   return matches.map((m) => m.trim().slice(1).replace(/[-_]/g, ' '));
 }
 
 function extractWikiLinks(body: string): string[] {
   const results: string[] = [];
-  const regex = /\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g;
+  const regex = /(^|[^!])\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]/g;
   let match: RegExpExecArray | null = regex.exec(body);
   while (match !== null) {
-    if (match[1]) results.push(match[1].trim());
+    if (match[2]) results.push(match[2].trim());
     match = regex.exec(body);
   }
   return results;
@@ -137,7 +159,7 @@ export function previewObsidianImport(
   const excluded = (options.excludedFolders ?? [])
     .map((f) => f.trim().toLowerCase())
     .filter(Boolean);
-  const reqTag = options.requiredTag?.trim().toLowerCase().replace(/^#/, '') ?? '';
+  const reqTag = options.requiredTag?.trim().toLowerCase().replace(/^#/, '').replace(/[-_]/g, ' ') ?? '';
 
   return files.map((file) => {
     const relPath = file.relativePath ?? file.fileName;
@@ -190,11 +212,28 @@ export function previewObsidianImport(
     }
 
     const { fields, listFields, body } = parseFrontmatter(trimmed);
-    const cleanBody = body.trim() || trimmed;
+    const hasFrontmatter = trimmed.startsWith('---\n');
+    const cleanBody = hasFrontmatter ? body.trim() : body.trim() || trimmed;
+    if (!cleanBody) {
+      return {
+        fileName: file.fileName,
+        relativePath: relPath,
+        inferredType: inferNoteType(fields, ''),
+        concepts: [],
+        matchedReferenceLabel: '—',
+        willCreateReference: false,
+        excerpt: '',
+        selectedByDefault: false,
+        skipReason: 'Empty note body'
+      };
+    }
     const concepts = normalizeTags([
       ...(listFields['tags'] ?? []),
+      ...(listFields['tag'] ?? []),
       ...(listFields['concepts'] ?? []),
       ...(listFields['conceitos'] ?? []),
+      ...splitInlineTagsField(fields['tags'] ?? fields['tag']),
+      ...splitInlineTagsField(fields['concepts'] ?? fields['conceitos']),
       ...extractInlineTags(cleanBody),
       ...extractWikiLinks(cleanBody)
     ]);
@@ -229,7 +268,7 @@ export function previewObsidianImport(
       matchedRef = existingReferences.find(
         (r) =>
           r.citeKey.toLowerCase() === hintClean ||
-          r.title.toLowerCase().includes(hintClean)
+          (hintClean.length >= 6 && r.title.toLowerCase().includes(hintClean))
       );
       if (matchedRef) {
         matchedReferenceLabel = `@${matchedRef.citeKey}`;
@@ -288,7 +327,12 @@ export function importObsidianMarkdownFiles(
     }
 
     const { fields, listFields, body } = parseFrontmatter(trimmedContent);
-    const cleanBody = body.trim() || trimmedContent;
+    const hasFrontmatter = trimmedContent.startsWith('---\n');
+    const cleanBody = hasFrontmatter ? body.trim() : body.trim() || trimmedContent;
+    if (!cleanBody) {
+      warnings.push(`File "${file.fileName}" skipped (empty note body).`);
+      continue;
+    }
 
     const sourceHint =
       fields['citekey'] ??
@@ -303,17 +347,17 @@ export function importObsidianMarkdownFiles(
       matchedRef = allRefs.find(
         (r) =>
           r.citeKey.toLowerCase() === hintClean ||
-          r.title.toLowerCase().includes(hintClean)
+          (hintClean.length >= 6 && r.title.toLowerCase().includes(hintClean))
       );
 
       if (!matchedRef) {
         const yearNum = Number.parseInt(fields['year'] ?? fields['ano'] ?? '', 10);
         const created = createReference({
           title: sourceHint.replace(/^\[\[|\]\]$/g, '').trim(),
-          authors: [fields['author'] ?? fields['autor'] ?? 'Autor não informado'],
+          authors: [fields['author'] ?? fields['autor'] ?? 'Unknown Author'],
           year: Number.isInteger(yearNum) ? yearNum : new Date().getFullYear(),
           type: 'artigo',
-          tags: ['obsidian']
+          tags: ['imported']
         });
         createdReferences.push(created);
         allRefs.push(created);
@@ -327,8 +371,11 @@ export function importObsidianMarkdownFiles(
 
     const concepts = normalizeTags([
       ...(listFields['tags'] ?? []),
+      ...(listFields['tag'] ?? []),
       ...(listFields['concepts'] ?? []),
       ...(listFields['conceitos'] ?? []),
+      ...splitInlineTagsField(fields['tags'] ?? fields['tag']),
+      ...splitInlineTagsField(fields['concepts'] ?? fields['conceitos']),
       ...extractInlineTags(cleanBody),
       ...extractWikiLinks(cleanBody)
     ]);
@@ -342,7 +389,7 @@ export function importObsidianMarkdownFiles(
     });
 
     if (noteType === 'citacao_direta' && !location) {
-      warnings.push(`"${file.fileName}" importada como citação direta sem página/localização.`);
+      warnings.push(`"${file.fileName}" imported as direct quote without page/location.`);
     }
 
     importedCards.push(card);

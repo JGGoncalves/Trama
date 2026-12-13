@@ -65,10 +65,10 @@ function parseTableSeparator(line: string): TableAlignment[] | null {
   return alignments;
 }
 
-const FIGURE_LINE_REGEX = /^!\[([^\]]*)\]\(([^)]+)\)(?:\{#([a-zA-Z0-9_:-]+)\})?$/;
-const TABLE_META_REGEX = /^(?:Table|Tabela)\s*:\s*(.+)$/i;
+export const FIGURE_LINE_REGEX = /^!\[([^\]]*)\]\(([^)]+)\)(?:\{#([a-zA-Z0-9_:-]+)\})?$/;
+export const TABLE_META_REGEX = /^(?:Table|Tabela)\s*:\s*(.+)$/i;
 
-function splitCaptionAndNote(raw: string): {
+export function splitCaptionAndNote(raw: string): {
   caption: string;
   note?: string;
   isAdapted?: boolean;
@@ -209,6 +209,14 @@ function mapScriptChars(input: string, table: Record<string, string>, fallbackPr
   return `${fallbackPrefix}${input}`;
 }
 
+export function isLikelyInlineMath(inner: string): boolean {
+  if (!inner || /^\s|\s$/.test(inner) || inner.includes('\n')) return false;
+  if (/^\d+(?:[.,]\d+)?\s+/.test(inner) && !/[\\=^_+*/<>]/.test(inner)) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Converts common LaTeX math expressions into clean, readable Unicode math
  * for offline Live Preview and Word (.docx) export without external dependencies.
@@ -216,10 +224,14 @@ function mapScriptChars(input: string, table: Record<string, string>, fallbackPr
 export function renderLatexMathToUnicode(latex: string): string {
   let out = latex.trim();
 
-  out = out.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)');
-  out = out.replace(/\\sqrt\{([^{}]+)\}/g, '√($1)');
   out = out.replace(/\\mathbb\{([A-Z])\}/g, (_m, ch: string) => BLACKBOARD_MAP[ch] ?? ch);
-  out = out.replace(/\\(?:text|mathrm|mathbf|mathit|operatorname)\{([^{}]*)\}/g, '$1');
+  for (let pass = 0; pass < 3; pass += 1) {
+    const prev = out;
+    out = out.replace(/\\(?:text|mathrm|mathbf|mathit|operatorname)\{([^{}]*)\}/g, '$1');
+    out = out.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)');
+    out = out.replace(/\\sqrt\{([^{}]+)\}/g, '√($1)');
+    if (out === prev) break;
+  }
 
   for (const [cmd, sym] of Object.entries(LATEX_SYMBOLS)) {
     const escaped = cmd.replace(/\\/g, '\\\\');
@@ -233,6 +245,43 @@ export function renderLatexMathToUnicode(latex: string): string {
   out = out.replace(/_([a-zA-Z0-9+\-])/g, (_m, g: string) => mapScriptChars(g, SUBSCRIPT_MAP, '_'));
 
   return out.replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Converts common LaTeX math expressions to Typst math syntax inside $...$ / $ ... $.
+ */
+export function latexMathToTypstMath(latex: string): string {
+  let out = latex.trim();
+  out = out.replace(/\\(?:left|right)([()\[\]|.])/g, (_m, d: string) => (d === '.' ? '' : d));
+  for (let pass = 0; pass < 3; pass += 1) {
+    const prev = out;
+    out = out.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, 'frac($1, $2)');
+    out = out.replace(/\\sqrt\{([^{}]+)\}/g, 'sqrt($1)');
+    out = out.replace(/\\(?:text|mathrm|mathbf|operatorname)\{([^{}]*)\}/g, '"$1"');
+    if (out === prev) break;
+  }
+  const cmdMap: Array<[RegExp, string]> = [
+    [/\\leq?(?![a-zA-Z])/g, '<='],
+    [/\\geq?(?![a-zA-Z])/g, '>='],
+    [/\\neq?(?![a-zA-Z])/g, '!='],
+    [/\\approx(?![a-zA-Z])/g, 'approx'],
+    [/\\times(?![a-zA-Z])/g, 'times'],
+    [/\\cdot(?![a-zA-Z])/g, 'dot'],
+    [/\\pm(?![a-zA-Z])/g, 'plus.minus'],
+    [/\\infty(?![a-zA-Z])/g, 'infinity'],
+    [/\\to(?![a-zA-Z])/g, '->'],
+    [/\\rightarrow(?![a-zA-Z])/g, '->'],
+    [/\\leftarrow(?![a-zA-Z])/g, '<-'],
+    [/\\Rightarrow(?![a-zA-Z])/g, '=>'],
+    [/\\mathbb\{([A-Z])\}/g, '$1'],
+    [/\\([a-zA-Z]+)(?![a-zA-Z])/g, '$1']
+  ];
+  for (const [re, rep] of cmdMap) {
+    out = out.replace(re, rep);
+  }
+  out = out.replace(/\^\{([^{}]+)\}/g, '^($1)');
+  out = out.replace(/_\{([^{}]+)\}/g, '_($1)');
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 export function parseInlineTokens(input: string): InlineToken[] {
@@ -250,14 +299,16 @@ export function parseInlineTokens(input: string): InlineToken[] {
   };
 
   while (cursor < input.length) {
-    // Inline math: $...$ (not $$)
+    // Inline math: $...$ (not $$, not currency prose like "$100 or $200")
     if (input[cursor] === '$' && input[cursor + 1] !== '$') {
       const end = input.indexOf('$', cursor + 1);
       if (end > cursor + 1) {
         const latex = input.slice(cursor + 1, end);
-        tokens.push({ type: 'math', latex, display: renderLatexMathToUnicode(latex) });
-        cursor = end + 1;
-        continue;
+        if (isLikelyInlineMath(latex)) {
+          tokens.push({ type: 'math', latex, display: renderLatexMathToUnicode(latex) });
+          cursor = end + 1;
+          continue;
+        }
       }
     }
 
@@ -525,11 +576,13 @@ export function parseMarkdownLatexBlocks(
         !curTrim ||
         curTrim.startsWith('```') ||
         curTrim.startsWith('$$') ||
-        /^(#{1,4})\s+/.test(curTrim) ||
+        /^(?:---pagebreak---|#pagebreak\(\))$/i.test(curTrim) ||
+        /^(#{1,5}|={1,5})\s+/.test(curTrim) ||
         curTrim.startsWith('>') ||
         /^[-*+]\s+/.test(curTrim) ||
         /^\d+\.\s+/.test(curTrim) ||
         /^(-{3,}|\*{3,})$/.test(curTrim) ||
+        TABLE_META_REGEX.test(curTrim) ||
         FIGURE_LINE_REGEX.test(curTrim) ||
         (curTrim.includes('|') && i + 1 < lines.length && parseTableSeparator(lines[i + 1] ?? '') !== null)
       ) {
@@ -582,6 +635,7 @@ export interface MediaListItem {
   number: number;
   caption: string;
   note?: string;
+  label?: string;
   sectionTitle: string;
 }
 
@@ -602,6 +656,7 @@ export function extractMediaListsFromSections(
           number: blk.figureNumber,
           caption: blk.caption,
           note: blk.note,
+          label: blk.label,
           sectionTitle: sec.title
         });
       } else if (blk.type === 'table') {
@@ -631,10 +686,10 @@ function convertInlineMarkdownToLaTeX(text: string): string {
   const segments = text.split(/(\$[^$\n]+\$)/g);
   return segments
     .map((seg) => {
-      if (seg.startsWith('$') && seg.endsWith('$') && seg.length >= 2) {
+      if (seg.startsWith('$') && seg.endsWith('$') && seg.length >= 2 && isLikelyInlineMath(seg.slice(1, -1))) {
         return seg;
       }
-      let out = escapeLatexTextOnly(seg);
+      let out = escapeLatexTextOnly(seg.replace(/\$/g, '\\$'));
       out = out.replace(/\*\*([^*]+)\*\*/g, '\\textbf{$1}');
       out = out.replace(/\*([^*]+)\*/g, '\\textit{$1}');
       out = out.replace(/`([^`]+)`/g, '\\texttt{$1}');

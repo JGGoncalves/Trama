@@ -57,6 +57,29 @@ export async function setDesktopActiveProject(projectName: string): Promise<void
   await tauri.invoke<string>('set_active_project_folder', { projectName });
 }
 
+export async function renameDesktopWorkspaceFolder(
+  oldName: string,
+  newName: string
+): Promise<void> {
+  const tauri = getTauriInternals();
+  if (!tauri) return;
+  try {
+    await tauri.invoke<void>('rename_workspace_folder', { oldName, newName });
+  } catch {
+    await setDesktopActiveProject(newName);
+  }
+}
+
+export async function deleteDesktopWorkspaceFolder(projectName: string): Promise<void> {
+  const tauri = getTauriInternals();
+  if (!tauri) return;
+  try {
+    await tauri.invoke<void>('delete_workspace_folder', { projectName });
+  } catch {
+    // ignore cleanup failure
+  }
+}
+
 export async function saveDesktopFileWithDialog(
   defaultName: string,
   content: string | Blob | Uint8Array
