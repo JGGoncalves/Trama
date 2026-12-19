@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -232,6 +232,7 @@ export function SectionEditorView({
 
   const [draftTitle, setDraftTitle] = useState(activeSection?.title ?? '');
   const [draftContent, setDraftContent] = useState(activeSection?.content ?? '');
+  const deferredDraftContent = useDeferredValue(draftContent);
   const draftContentRef = useRef(draftContent);
   draftContentRef.current = draftContent;
   const draftTitleRef = useRef(draftTitle);
@@ -386,29 +387,29 @@ export function SectionEditorView({
       pendingSaveRef.current = null;
       if (deletedSectionIdsRef.current.has(secId)) return;
       void onUpdateSection(secId, nextContent, nextTitle).finally(() => setSaveStatus('saved'));
-    }, 180);
+    }, 800);
   };
 
   const coherenceFindings = useMemo(
     () =>
       activeSection
-        ? checkSectionCoherence({ ...activeSection, content: draftContent }, project.references)
+        ? checkSectionCoherence({ ...activeSection, content: deferredDraftContent }, project.references)
         : [],
-    [activeSection, draftContent, project.references]
+    [activeSection, deferredDraftContent, project.references]
   );
 
   const wordCount = useMemo(() => {
-    const text = draftContent.trim();
+    const text = deferredDraftContent.trim();
     return text ? text.split(/\s+/).length : 0;
-  }, [draftContent]);
+  }, [deferredDraftContent]);
 
   const totalProjectWords = useMemo(() => {
     return orderedSections.reduce((sum, sec) => {
-      const content = sec.id === activeSection?.id ? draftContent : sec.content;
+      const content = sec.id === activeSection?.id ? deferredDraftContent : sec.content;
       const trimmed = content.trim();
       return sum + (trimmed ? trimmed.split(/\s+/).length : 0);
     }, 0);
-  }, [orderedSections, activeSection?.id, draftContent]);
+  }, [orderedSections, activeSection?.id, deferredDraftContent]);
 
   const refById = useMemo(
     () => new Map(project.references.map((r) => [r.id, r])),
@@ -438,19 +439,19 @@ export function SectionEditorView({
   const activeSectionRefs = useMemo(() => {
     if (!activeSection) return [];
     const cited = extractCitedReferencesFromTexts(
-      [draftContent],
+      [deferredDraftContent],
       project.references,
       activeSection.links.map((l) => l.referenceId)
     );
     return formatBibliographyList(cited, citationStyle);
-  }, [activeSection, draftContent, project.references, citationStyle]);
+  }, [activeSection, deferredDraftContent, project.references, citationStyle]);
 
   const liveSections = useMemo(
     () =>
       orderedSections.map((s) =>
-        s.id === activeSection?.id ? { ...s, content: draftContent, title: draftTitle } : s
+        s.id === activeSection?.id ? { ...s, content: deferredDraftContent, title: draftTitle } : s
       ),
-    [orderedSections, activeSection?.id, draftContent, draftTitle]
+    [orderedSections, activeSection?.id, deferredDraftContent, draftTitle]
   );
 
   const fullDocumentNumericOrder = useMemo(() => {
@@ -470,37 +471,40 @@ export function SectionEditorView({
 
   useEffect(() => {
     let cancelled = false;
-    if (!isTauriDesktop() || project.references.length === 0) {
-      setHayagrivaFullRefs(null);
+    if (viewMode !== 'full_document' || !isTauriDesktop() || project.references.length === 0) {
       return;
     }
-    const allTexts = liveSections.map((s) => s.content);
-    const allLinkedIds = liveSections.flatMap((s) => s.links.map((l) => l.referenceId));
-    const cited = extractCitedReferencesFromTexts(allTexts, project.references, allLinkedIds);
-    const citeKeys = (cited.length > 0 ? cited : project.references).map((r) => r.citeKey);
-    const bib = exportReferencesToBibTeX(project.references);
-    const styleId = docConfig.typstBibStyle || citationStyle;
-    const locale =
-      docConfig.language === 'portuguese'
-        ? 'pt-BR'
-        : docConfig.language === 'spanish'
-          ? 'es-ES'
-          : 'en-US';
-    formatDesktopBibliographyHayagriva(bib, styleId, citeKeys, locale)
-      .then((res) => {
-        if (!cancelled && res?.ok && res.bibliography.length > 0) {
-          setHayagrivaFullRefs(res.bibliography);
-        } else if (!cancelled) {
-          setHayagrivaFullRefs(null);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setHayagrivaFullRefs(null);
-      });
+    const timer = window.setTimeout(() => {
+      const allTexts = liveSections.map((s) => s.content);
+      const allLinkedIds = liveSections.flatMap((s) => s.links.map((l) => l.referenceId));
+      const cited = extractCitedReferencesFromTexts(allTexts, project.references, allLinkedIds);
+      const citeKeys = (cited.length > 0 ? cited : project.references).map((r) => r.citeKey);
+      const bib = exportReferencesToBibTeX(project.references);
+      const styleId = docConfig.typstBibStyle || citationStyle;
+      const locale =
+        docConfig.language === 'portuguese'
+          ? 'pt-BR'
+          : docConfig.language === 'spanish'
+            ? 'es-ES'
+            : 'en-US';
+      formatDesktopBibliographyHayagriva(bib, styleId, citeKeys, locale)
+        .then((res) => {
+          if (!cancelled && res?.ok && res.bibliography.length > 0) {
+            setHayagrivaFullRefs(res.bibliography);
+          } else if (!cancelled) {
+            setHayagrivaFullRefs(null);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setHayagrivaFullRefs(null);
+        });
+    }, 600);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [
+    viewMode,
     liveSections,
     project.references,
     docConfig.typstBibStyle,
