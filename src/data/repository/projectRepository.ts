@@ -235,18 +235,21 @@ export class ProjectRepository {
         const nextContent = sec.content.trim()
           ? `${sec.content.trimEnd()}${separator}${formatted.text}`
           : formatted.text;
+        const hasValidRef = Boolean(input.referenceId?.trim());
         return {
           ...sec,
           content: nextContent,
-          links: [
-            ...sec.links,
-            {
-              id: createId('link'),
-              referenceId: input.referenceId,
-              noteCardId: card.id,
-              insertedAt: now
-            }
-          ],
+          links: hasValidRef
+            ? [
+                ...sec.links,
+                {
+                  id: createId('link'),
+                  referenceId: input.referenceId,
+                  noteCardId: card.id,
+                  insertedAt: now
+                }
+              ]
+            : sec.links,
           updatedAt: now
         };
       })
@@ -269,23 +272,25 @@ export class ProjectRepository {
         const nextContent = sec.content.trim()
           ? `${sec.content.trimEnd()}${separator}${formatted.text}`
           : formatted.text;
+        const hasValidRef = Boolean(card.referenceId?.trim());
         const alreadyLinked = sec.links.some(
           (l) => l.referenceId === card.referenceId && l.noteCardId === card.id
         );
         return {
           ...sec,
           content: nextContent,
-          links: alreadyLinked
-            ? sec.links
-            : [
-                ...sec.links,
-                {
-                  id: createId('link'),
-                  referenceId: card.referenceId,
-                  noteCardId: card.id,
-                  insertedAt: now
-                }
-              ],
+          links:
+            !hasValidRef || alreadyLinked
+              ? sec.links
+              : [
+                  ...sec.links,
+                  {
+                    id: createId('link'),
+                    referenceId: card.referenceId,
+                    noteCardId: card.id,
+                    insertedAt: now
+                  }
+                ],
           updatedAt: now
         };
       })

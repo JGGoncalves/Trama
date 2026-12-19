@@ -532,12 +532,14 @@ export function App() {
                 if (!ref) return;
                 const marker = formatInlineCitation(ref, input.location);
                 await addNoteCardAndCiteInSection(input, sectionId, marker);
+                setEditorInitialSectionId(sectionId);
               }}
               onCiteExistingCardInSection={async (card, sectionId) => {
                 const ref = project.references.find((r) => r.id === card.referenceId);
                 if (!ref) return;
                 const marker = formatInlineCitation(ref, card.location);
                 await citeExistingCardInSection(card, sectionId, marker);
+                setEditorInitialSectionId(sectionId);
               }}
               onPdfAttached={(refId) =>
                 setStoredPdfRefIds((prev) => new Set(prev).add(refId))

@@ -297,10 +297,11 @@ export function SectionEditorView({
 
   // Sincroniza atualização externa (ex.: restaurar revisão ou citar do Leitor PDF)
   useEffect(() => {
-    if (activeSection && activeSection.content !== draftContent && saveTimerRef.current === null) {
+    if (!activeSection) return;
+    if (activeSection.content !== draftContent && saveTimerRef.current === null) {
       setDraftContent(activeSection.content);
     }
-  }, [activeSection?.content]);
+  }, [activeSection?.content, activeSection?.links.length]);
 
   const flushSave = (secId: string, nextContent: string, nextTitle: string) => {
     setSaveStatus('saving');
