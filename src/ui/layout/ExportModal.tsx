@@ -34,7 +34,8 @@ import { exportProjectToDocxBlob } from '../../domain/export/docxExporter';
 import {
   TRAMA_ASSET_PREFIX,
   extractAssetUrisFromProjectTexts,
-  readImageAssetBytes
+  readImageAssetBytes,
+  syncProjectImageAssetsToDesktop
 } from '../../data/adapters/imageStorage';
 import {
   exportNoteCardsToMarkdown,
@@ -412,6 +413,7 @@ export function ExportModal({
               setStatus(null);
               if (isDesktop && engines?.typst) {
                 try {
+                  await syncProjectImageAssetsToDesktop(allTexts);
                   const res = await compileDesktopTypstToPdf(
                     typContent,
                     bibContent,
@@ -443,6 +445,7 @@ export function ExportModal({
                 setError(null);
                 setStatus(null);
                 try {
+                  await syncProjectImageAssetsToDesktop(allTexts);
                   const res = await previewDesktopTypstPdf(typContent, bibContent, useCustomTypst);
                   if (res?.ok) setStatus(res.message);
                   else if (res) setError(res.message);

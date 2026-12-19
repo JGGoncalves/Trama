@@ -205,3 +205,30 @@ export function extractAssetUrisFromProjectTexts(texts: string[]): string[] {
   }
   return Array.from(found);
 }
+
+/**
+ * Ensures any trama-asset:// images referenced in the manuscript that only exist in
+ * IndexedDB/memory are materialized in <workspace>/editor/assets/ before Typst compiles.
+ */
+export async function syncProjectImageAssetsToDesktop(texts: string[]): Promise<void> {
+  if (!isTauriDesktop()) return;
+  const uris = extractAssetUrisFromProjectTexts(texts);
+  for (const uri of uris) {
+    const assetId = uri.slice(TRAMA_ASSET_PREFIX.length);
+    try {
+      const existing = await readDesktopImageAsset(assetId);
+      if (existing && existing.byteLength > 0) continue;
+    } catch {
+      // Missing on disk — try materializing from IndexedDB/memory
+    }
+    const asset = await readImageAssetBytes(uri);
+    if (asset && asset.bytes.byteLength > 0) {
+      try {
+        const copy = asset.bytes.slice().buffer;
+        await saveDesktopImageAsset(asset.fileName, copy);
+      } catch {
+        // Ignore individual asset sync failure so compilation can report exact error
+      }
+    }
+  }
+}
