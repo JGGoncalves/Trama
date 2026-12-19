@@ -5,6 +5,7 @@ import {
   Download,
   FileText,
   FolderPlus,
+  Globe,
   HelpCircle,
   Moon,
   Network,
@@ -24,6 +25,7 @@ import { listStoredPdfReferenceIds } from './data/adapters/pdfStorage';
 import { useProjectStore } from './ui/state/useProjectStore';
 import { useAppSettings } from './ui/state/useAppSettings';
 import { LibraryView } from './ui/library/LibraryView';
+import { DiscoverView } from './ui/discover/DiscoverView';
 import { NotesView } from './ui/notes/NotesView';
 import { PdfReaderView } from './ui/reader/PdfReaderView';
 import { KnowledgeGraphView } from './ui/graph/KnowledgeGraphView';
@@ -35,7 +37,7 @@ import { ShortcutsModal } from './ui/layout/ShortcutsModal';
 import { TramaLogo } from './ui/layout/TramaLogo';
 import { CommandPalette, type CommandItem } from './ui/layout/CommandPalette';
 
-type TabKey = 'library' | 'notes' | 'reader' | 'graph' | 'editor';
+type TabKey = 'discover' | 'library' | 'notes' | 'reader' | 'graph' | 'editor';
 type ThemeMode = 'light' | 'dark';
 
 export function App() {
@@ -165,6 +167,7 @@ export function App() {
 
   const commands = useMemo<CommandItem[]>(() => {
     const base: CommandItem[] = [
+      { id: 'nav_discover', label: 'Go to Discover', category: 'Navigation', onSelect: () => setActiveTab('discover') },
       { id: 'nav_lib', label: 'Go to Library', category: 'Navigation', onSelect: () => setActiveTab('library') },
       { id: 'nav_notes', label: 'Go to Atomic Notes', category: 'Navigation', onSelect: () => setActiveTab('notes') },
       { id: 'nav_pdf', label: 'Go to PDF Reader', category: 'Navigation', onSelect: () => setActiveTab('reader') },
@@ -271,6 +274,17 @@ export function App() {
         </div>
 
         <nav className="nav-list" style={{ width: '100%' }}>
+          <button
+            className={`nav-item ${activeTab === 'discover' ? 'active' : ''}`}
+            onClick={() => setActiveTab('discover')}
+            title="Discover"
+          >
+            <span className="nav-item-left">
+              <Globe size={17} />
+              {!sidebarCollapsed && 'Discover'}
+            </span>
+          </button>
+
           <button
             className={`nav-item ${activeTab === 'library' ? 'active' : ''}`}
             onClick={() => setActiveTab('library')}
@@ -459,6 +473,17 @@ export function App() {
 
       <div className="main-area">
         <main className="content-scroll">
+          {activeTab === 'discover' && (
+            <DiscoverView
+              references={project.references}
+              onAddExistingReference={addExistingReference}
+              onPdfAttached={(refId) =>
+                setStoredPdfRefIds((prev) => new Set(prev).add(refId))
+              }
+              onOpenLibrary={() => setActiveTab('library')}
+            />
+          )}
+
           {activeTab === 'library' && (
             <LibraryView
               projectId={project.id}

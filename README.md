@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Status-Early%20Stage%20(v0.1.1--alpha)-orange?style=flat-square" alt="Early Stage Alpha" />
+  <img src="https://img.shields.io/badge/Status-Early%20Stage%20(v0.1.2--alpha)-orange?style=flat-square" alt="Early Stage Alpha" />
   <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
   <img src="https://img.shields.io/badge/Tauri-v2-FFC131?style=flat-square&logo=tauri&logoColor=black" alt="Tauri v2" />
   <img src="https://img.shields.io/badge/Vitest-68%20passing-6E9F18?style=flat-square&logo=vitest&logoColor=white" alt="Vitest 68 passing" />
@@ -19,7 +19,7 @@
 ---
 
 > [!WARNING]
-> **Early-Stage Software (`v0.1.1-alpha`)**
+> **Early-Stage Software (`v0.1.2-alpha`)**
 > Trama is still under active development and **should not be used in production** or as the sole copy of important academic work without regular backups. Features, internal formats, and UI flows are still evolving.
 
 ---
@@ -34,8 +34,11 @@ Everything is **local-first**: your data stays on your machine (organized into p
 
 ## What Works Today
 
-- **Library & Online Search (`Library`)**
-  - Search and import from **OpenAlex**, **Semantic Scholar** (with automatic fallback to OpenAlex), **arXiv**, **OpenLibrary (ISBN)**, and **Crossref + Unpaywall (DOI)**.
+- **Discover Dashboard (`Discover`)**
+  - Dedicated search showcase for **OpenAlex**, **Semantic Scholar** (with automatic fallback to OpenAlex), **arXiv**, **OpenLibrary (ISBN)**, and **Crossref + Unpaywall (DOI)**.
+  - Supports `author:`, `doi:`, and `year:` query filters, sorting (`Relevance` / `Newest`), `OA / PDF only` filter, and editorial cover/spine cards with on-demand OpenLibrary book covers and 1st-page PDF thumbnails (Desktop, cached in `.trama/thumb-cache/`).
+  - Rich preview modal with full abstract, literal venue names (e.g., `M@n@gement`), suggested `[@citeKey]` copy, inline PDF preview, **Open Article Page**, **Open PDF URL**, and explicit **Import Reference** / **Import + Download PDF** actions.
+- **Library (`Library`)**
   - Import **BibTeX (`.bib`)**, **RIS**, and **Import PDF** (extracts metadata/DOI/arXiv ID from the PDF and attaches it automatically).
   - Duplicate detection with 1-click merge, reading status, star ratings, and systematic review screening (*To Screen*, *Included*, *Excluded*).
 - **PDF Reader (`PDF Reader`)**
@@ -51,6 +54,8 @@ Everything is **local-first**: your data stays on your machine (organized into p
   - `Write`, `Split` (live preview), `Full Paper`, and `Focus` modes with Undo/Redo, `Find & Replace`, word targets, and revision snapshots.
   - Citation autocomplete (`[` or `@`), footnotes (`[^1]`), LaTeX math (`$...$` / `$$...$$`), tables, images (`trama-asset://`), and cross-references (`[@fig:...]`, `[@tbl:...]`).
   - Visual **Document Setup** wired to **Typst** and **Hayagriva** (offline ABNT via `abnt.csl`, APA 7, IEEE, Chicago, MLA 9, Vancouver, Nature, Harvard, Springer LNCS, and ACM).
+  - **Managed vs. Custom Typst mode:** toggle `Typst: Custom (trama-custom.typ)` in **Document Setup** to edit raw Typst directly at the top of **Sections** (Desktop) without visual settings overwriting your file.
+  - Clean Desktop workspace folders: `library/`, `notes/`, `editor/` (`assets/`, `trama-manuscript.typ`, `trama-custom.typ`), `exports/` (compiled PDFs), and `.trama/` (technical caches).
   - Export to **PDF (Typst)**, **Word (`.docx`)**, **Typst (`.typ`)**, **Markdown (`.md`)**, **LaTeX (`.tex`)**, **BibTeX (`.bib`)**, **RIS**, **CSL-JSON**, **Bundle (`.zip`)**, and full **JSON** backup/restore.
 
 ---

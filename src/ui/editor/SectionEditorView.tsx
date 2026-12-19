@@ -24,13 +24,16 @@ import {
   Undo2,
   Unlink
 } from 'lucide-react';
-import { saveImageAsset } from '../../data/adapters/imageStorage';
+import { saveImageAsset, syncProjectImageAssetsToDesktop } from '../../data/adapters/imageStorage';
 import {
   formatDesktopBibliographyHayagriva,
   isTauriDesktop,
-  printDesktopOrWebWindow
+  previewDesktopTypstPdf,
+  printDesktopOrWebWindow,
+  readDesktopCustomTypst,
+  writeDesktopCustomTypst
 } from '../../data/adapters/desktopBridge';
-import { exportReferencesToBibTeX } from '../../domain/export/exporters';
+import { exportProjectToTypst, exportReferencesToBibTeX } from '../../domain/export/exporters';
 import { checkSectionCoherence } from '../../domain/assistant/coherenceChecker';
 import {
   buildDocumentNumericOrder,
@@ -205,7 +208,23 @@ export function SectionEditorView({
   );
   const [bracketIndex, setBracketIndex] = useState(0);
   const [isDraggingImage, setIsDraggingImage] = useState(false);
+  const [customTypActive, setCustomTypActive] = useState(false);
+  const [customTypDraft, setCustomTypDraft] = useState('');
+  const [customTypLoaded, setCustomTypLoaded] = useState(false);
+  const [customTypBusy, setCustomTypBusy] = useState(false);
+  const [customTypStatus, setCustomTypStatus] = useState<string | null>(null);
+  const [customTypError, setCustomTypError] = useState<string | null>(null);
+  const [confirmRestoreManaged, setConfirmRestoreManaged] = useState(false);
+  const isDesktopCustomTypst = isTauriDesktop() && docConfig.typstMode === 'custom';
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    setCustomTypLoaded(false);
+    setCustomTypDraft('');
+    setCustomTypStatus(null);
+    setCustomTypError(null);
+    setConfirmRestoreManaged(false);
+  }, [project.id]);
   const findInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeSection =
@@ -277,6 +296,59 @@ export function SectionEditorView({
       );
     }
   };
+
+  useEffect(() => {
+    if (!isDesktopCustomTypst) {
+      setCustomTypActive(false);
+      return;
+    }
+    if (!customTypActive || customTypLoaded) return;
+    let cancelled = false;
+    setCustomTypBusy(true);
+    setCustomTypError(null);
+    const managedTyp = exportProjectToTypst(
+      { ...project, documentConfig: docConfig },
+      citationStyle
+    );
+    readDesktopCustomTypst(managedTyp)
+      .then((content) => {
+        if (!cancelled && content !== null) {
+          setCustomTypDraft(content);
+          setCustomTypLoaded(true);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setCustomTypError(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setCustomTypBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDesktopCustomTypst, customTypActive, customTypLoaded, project, docConfig, citationStyle]);
+
+  async function handleSaveCustomTypst(): Promise<boolean> {
+    setCustomTypBusy(true);
+    setCustomTypError(null);
+    setCustomTypStatus(null);
+    try {
+      const ok = await writeDesktopCustomTypst(customTypDraft);
+      if (ok) {
+        setCustomTypStatus('Saved editor/trama-custom.typ.');
+        return true;
+      }
+      setCustomTypError('Desktop workspace is required to save trama-custom.typ.');
+      return false;
+    } catch (err) {
+      setCustomTypError(err instanceof Error ? err.message : String(err));
+      return false;
+    } finally {
+      setCustomTypBusy(false);
+    }
+  }
 
   // Flush pendente ao trocar de seção ou desmontar o editor
   useEffect(() => {
@@ -1418,8 +1490,38 @@ export function SectionEditorView({
             <div className="card stack" style={{ gap: 8 }}>
               <strong style={{ fontSize: 13 }}>Sections</strong>
               <div className="stack" style={{ gap: 5 }}>
+                {isDesktopCustomTypst && (
+                  <button
+                    type="button"
+                    onClick={() => setCustomTypActive(true)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 6,
+                      padding: '6px 8px',
+                      borderRadius: 6,
+                      background: customTypActive ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                      border: customTypActive
+                        ? '1px solid var(--accent-border)'
+                        : '1px solid transparent',
+                      color: 'var(--text-primary)',
+                      fontWeight: customTypActive ? 600 : 500,
+                      textAlign: 'left',
+                      cursor: 'pointer'
+                    }}
+                    title="Edit raw editor/trama-custom.typ directly"
+                  >
+                    <span className="mono" style={{ fontSize: 12 }}>
+                      trama-custom.typ
+                    </span>
+                    <span className="badge" style={{ fontSize: 10 }}>
+                      Typst
+                    </span>
+                  </button>
+                )}
                 {orderedSections.map((sec, idx) => {
-                  const isSelected = activeSection?.id === sec.id;
+                  const isSelected = !customTypActive && activeSection?.id === sec.id;
                   return (
                     <div
                       key={sec.id}
@@ -1435,7 +1537,10 @@ export function SectionEditorView({
                       }}
                     >
                       <button
-                        onClick={() => setActiveSectionId(sec.id)}
+                        onClick={() => {
+                          setCustomTypActive(false);
+                          setActiveSectionId(sec.id);
+                        }}
                         style={{
                           background: 'transparent',
                           border: 'none',
@@ -1532,7 +1637,121 @@ export function SectionEditorView({
           )}
 
           <div className="card stack">
-            {activeSection ? (
+            {isDesktopCustomTypst && customTypActive ? (
+              <>
+                <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
+                  <div>
+                    <strong className="mono" style={{ fontSize: 15 }}>
+                      editor/trama-custom.typ
+                    </strong>
+                    <div className="topbar-meta" style={{ fontSize: 11.5 }}>
+                      Visual Document Setup does not overwrite this file. Bibliography (.bib) and
+                      abnt.csl stay synced.
+                    </div>
+                  </div>
+                  <div className="row" style={{ gap: 6 }}>
+                    {confirmRestoreManaged ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger"
+                          disabled={customTypBusy}
+                          onClick={async () => {
+                            setConfirmRestoreManaged(false);
+                            const managedTyp = exportProjectToTypst(
+                              { ...project, documentConfig: docConfig },
+                              citationStyle
+                            );
+                            setCustomTypDraft(managedTyp);
+                            setCustomTypBusy(true);
+                            setCustomTypError(null);
+                            try {
+                              await writeDesktopCustomTypst(managedTyp);
+                              setCustomTypStatus(
+                                'Restored trama-custom.typ from Managed Document Setup.'
+                              );
+                            } catch (err) {
+                              setCustomTypError(err instanceof Error ? err.message : String(err));
+                            } finally {
+                              setCustomTypBusy(false);
+                            }
+                          }}
+                        >
+                          Confirm Restore
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => setConfirmRestoreManaged(false)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={customTypBusy}
+                        onClick={() => setConfirmRestoreManaged(true)}
+                      >
+                        Restore from Managed
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={customTypBusy || !customTypLoaded}
+                      onClick={() => void handleSaveCustomTypst()}
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      disabled={customTypBusy || !customTypLoaded}
+                      onClick={async () => {
+                        const saved = await handleSaveCustomTypst();
+                        if (!saved) return;
+                        try {
+                          const managedTyp = exportProjectToTypst(
+                            { ...project, documentConfig: docConfig },
+                            citationStyle
+                          );
+                          const bib = exportReferencesToBibTeX(project.references);
+                          await syncProjectImageAssetsToDesktop([
+                            ...liveSections.map((s) => s.content),
+                            customTypDraft
+                          ]);
+                          const res = await previewDesktopTypstPdf(managedTyp, bib, true);
+                          if (res?.ok) setCustomTypStatus(res.message);
+                          else if (res) setCustomTypError(res.message);
+                        } catch (err) {
+                          setCustomTypError(err instanceof Error ? err.message : String(err));
+                        }
+                      }}
+                    >
+                      Save &amp; Preview
+                    </button>
+                  </div>
+                </div>
+                {customTypStatus && <div className="alert alert-warning">{customTypStatus}</div>}
+                {customTypError && <div className="alert alert-error">{customTypError}</div>}
+                <textarea
+                  className="textarea mono"
+                  style={{
+                    minHeight: 340,
+                    height: 'calc(100vh - 300px)',
+                    lineHeight: 1.5,
+                    padding: 16,
+                    fontSize: 12.5
+                  }}
+                  value={customTypDraft}
+                  onChange={(e) => setCustomTypDraft(e.target.value)}
+                  placeholder="Loading editor/trama-custom.typ..."
+                  disabled={customTypBusy && !customTypLoaded}
+                />
+              </>
+            ) : activeSection ? (
               <>
                 <div className="row" style={{ justifyContent: 'space-between' }}>
                   <input

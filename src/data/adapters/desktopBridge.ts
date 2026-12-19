@@ -165,6 +165,58 @@ export async function getDesktopPublishingEngines(): Promise<PublishingEnginesSt
   return tauri.invoke<PublishingEnginesStatus>('get_publishing_engines');
 }
 
+export async function fetchDesktopRemotePdfBytes(url: string): Promise<ArrayBuffer | null> {
+  const tauri = getTauriInternals();
+  if (!tauri) return null;
+  const bytes = await tauri.invoke<number[]>('fetch_remote_pdf_bytes', { url });
+  return new Uint8Array(bytes).buffer;
+}
+
+export async function readDesktopThumbnailCache(cacheKey: string): Promise<string | null> {
+  const tauri = getTauriInternals();
+  if (!tauri) return null;
+  try {
+    return await tauri.invoke<string | null>('read_thumbnail_cache', { cacheKey });
+  } catch {
+    return null;
+  }
+}
+
+export async function writeDesktopThumbnailCache(
+  cacheKey: string,
+  dataUrl: string
+): Promise<void> {
+  const tauri = getTauriInternals();
+  if (!tauri) return;
+  try {
+    await tauri.invoke<void>('write_thumbnail_cache', { cacheKey, dataUrl });
+  } catch {
+    // Non-fatal cache write failure
+  }
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  const tauri = getTauriInternals();
+  if (tauri) {
+    await tauri.invoke<void>('open_external_url', { url });
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+export async function readDesktopCustomTypst(fallbackTypContent: string): Promise<string | null> {
+  const tauri = getTauriInternals();
+  if (!tauri) return null;
+  return tauri.invoke<string>('read_custom_typst_file', { fallbackTypContent });
+}
+
+export async function writeDesktopCustomTypst(content: string): Promise<boolean> {
+  const tauri = getTauriInternals();
+  if (!tauri) return false;
+  await tauri.invoke<void>('write_custom_typst_file', { content });
+  return true;
+}
+
 export async function compileDesktopTypstToPdf(
   typContent: string,
   bibContent: string,

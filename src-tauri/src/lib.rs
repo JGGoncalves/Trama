@@ -46,7 +46,16 @@ fn workspace_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     } else {
         root
     };
-    for sub in ["library", "library/pdfs", "notes", "editor"] {
+    for sub in [
+        "library",
+        "library/pdfs",
+        "notes",
+        "editor",
+        "editor/assets",
+        "exports",
+        ".trama",
+        ".trama/thumb-cache",
+    ] {
         fs::create_dir_all(dir.join(sub))
             .map_err(|e| format!("Failed to create workspace folder {sub}: {e}"))?;
     }
@@ -407,15 +416,28 @@ fn compile_typst_workspace(
 
     let ws = workspace_dir(app)?;
     let editor_dir = ws.join("editor");
+    let exports_dir = ws.join("exports");
+    let library_dir = ws.join("library");
     fs::create_dir_all(&editor_dir).map_err(|e| format!("Failed to create editor dir: {e}"))?;
+    fs::create_dir_all(&exports_dir).map_err(|e| format!("Failed to create exports dir: {e}"))?;
+    fs::create_dir_all(&library_dir).map_err(|e| format!("Failed to create library dir: {e}"))?;
 
     let managed_typ_path = editor_dir.join("trama-manuscript.typ");
     let custom_typ_path = editor_dir.join("trama-custom.typ");
+    // editor/trama-references.bib stays adjacent to the .typ entry file so
+    // `#bibliography("trama-references.bib", ...)` resolves cleanly in both
+    // managed and custom modes. When references exist, we also mirror the file
+    // to library/references.bib without deleting any legacy files.
     let bib_path = editor_dir.join("trama-references.bib");
+    let library_bib_path = library_dir.join("references.bib");
     let abnt_csl_path = editor_dir.join("abnt.csl");
-    let pdf_path = editor_dir.join("trama-typst-output.pdf");
+    let pdf_path = exports_dir.join("trama-typst-output.pdf");
 
     fs::write(&bib_path, bib_content).map_err(|e| format!("Failed to write .bib: {e}"))?;
+    if !bib_content.trim().is_empty() {
+        fs::write(&library_bib_path, bib_content)
+            .map_err(|e| format!("Failed to write library/references.bib: {e}"))?;
+    }
     fs::write(&abnt_csl_path, ABNT_CSL).map_err(|e| format!("Failed to write abnt.csl: {e}"))?;
 
     let entry_file = if use_custom_typst {
@@ -431,7 +453,11 @@ fn compile_typst_workspace(
 
     let output = Command::new(&typst_bin)
         .current_dir(&editor_dir)
-        .args(["compile", entry_file, "trama-typst-output.pdf"])
+        .args([
+            "compile",
+            entry_file,
+            &pdf_path.to_string_lossy(),
+        ])
         .output()
         .map_err(|e| format!("Failed to run typst: {e}"))?;
 
@@ -600,6 +626,124 @@ fn format_bibliography_hayagriva(
         yaml,
         message: format!("Formatted {} reference(s) via Hayagriva.", library.len()),
     })
+}
+
+#[tauri::command]
+async fn fetch_remote_pdf_bytes(url: String) -> Result<Vec<u8>, String> {
+    validate_http_url(&url)?;
+    let client = build_http_client()?;
+    let response = client
+        .get(&url)
+        .header("Accept", "application/pdf,*/*;q=0.8")
+        .send()
+        .await
+        .map_err(|e| format!("Network error fetching PDF: {e}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!("Server returned status {}", response.status()));
+    }
+
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed to read PDF bytes: {e}"))?;
+
+    if !bytes.starts_with(b"%PDF") {
+        return Err("Remote resource is not a %PDF binary (likely HTML landing page).".to_string());
+    }
+
+    Ok(bytes.to_vec())
+}
+
+fn sanitize_thumb_key(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(96)
+        .collect()
+}
+
+#[tauri::command]
+fn read_thumbnail_cache(app: tauri::AppHandle, cache_key: String) -> Result<Option<String>, String> {
+    let safe = sanitize_thumb_key(&cache_key);
+    if safe.is_empty() {
+        return Ok(None);
+    }
+    let ws = workspace_dir(&app)?;
+    let file_name = format!("{safe}.txt");
+    let primary_path = ws.join(".trama").join("thumb-cache").join(&file_name);
+    if primary_path.exists() {
+        return fs::read_to_string(&primary_path)
+            .map(Some)
+            .map_err(|e| format!("Failed to read thumbnail cache: {e}"));
+    }
+    let legacy_path = ws.join("editor").join("thumb-cache").join(&file_name);
+    if legacy_path.exists() {
+        return fs::read_to_string(&legacy_path)
+            .map(Some)
+            .map_err(|e| format!("Failed to read legacy thumbnail cache: {e}"));
+    }
+    Ok(None)
+}
+
+#[tauri::command]
+fn write_thumbnail_cache(
+    app: tauri::AppHandle,
+    cache_key: String,
+    data_url: String,
+) -> Result<(), String> {
+    let safe = sanitize_thumb_key(&cache_key);
+    if safe.is_empty() {
+        return Ok(());
+    }
+    let dir = workspace_dir(&app)?.join(".trama").join("thumb-cache");
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create thumb-cache dir: {e}"))?;
+    fs::write(dir.join(format!("{safe}.txt")), data_url)
+        .map_err(|e| format!("Failed to write thumbnail cache: {e}"))
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    validate_http_url(&url)?;
+    #[cfg(target_os = "macos")]
+    let status = Command::new("open").arg(&url).status();
+    #[cfg(target_os = "windows")]
+    let status = Command::new("cmd").args(["/C", "start", "", &url]).status();
+    #[cfg(target_os = "linux")]
+    let status = Command::new("xdg-open").arg(&url).status();
+
+    let status = status.map_err(|e| format!("Failed to open URL: {e}"))?;
+    if !status.success() {
+        return Err(format!("Browser command exited with {:?}", status.code()));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn read_custom_typst_file(
+    app: tauri::AppHandle,
+    fallback_typ_content: String,
+) -> Result<String, String> {
+    let ws = workspace_dir(&app)?;
+    let editor_dir = ws.join("editor");
+    fs::create_dir_all(&editor_dir).map_err(|e| format!("Failed to create editor dir: {e}"))?;
+    let custom_typ_path = editor_dir.join("trama-custom.typ");
+    if !custom_typ_path.exists() {
+        fs::write(&custom_typ_path, &fallback_typ_content)
+            .map_err(|e| format!("Failed to initialize trama-custom.typ: {e}"))?;
+        return Ok(fallback_typ_content);
+    }
+    fs::read_to_string(&custom_typ_path)
+        .map_err(|e| format!("Failed to read trama-custom.typ: {e}"))
+}
+
+#[tauri::command]
+fn write_custom_typst_file(app: tauri::AppHandle, content: String) -> Result<(), String> {
+    let ws = workspace_dir(&app)?;
+    let editor_dir = ws.join("editor");
+    fs::create_dir_all(&editor_dir).map_err(|e| format!("Failed to create editor dir: {e}"))?;
+    let custom_typ_path = editor_dir.join("trama-custom.typ");
+    fs::write(&custom_typ_path, content)
+        .map_err(|e| format!("Failed to write trama-custom.typ: {e}"))
 }
 
 #[tauri::command]
@@ -900,6 +1044,12 @@ pub fn run() {
             save_file_with_dialog,
             print_current_window,
             get_publishing_engines,
+            fetch_remote_pdf_bytes,
+            read_thumbnail_cache,
+            write_thumbnail_cache,
+            open_external_url,
+            read_custom_typst_file,
+            write_custom_typst_file,
             compile_typst_to_pdf,
             preview_typst_pdf,
             format_bibliography_hayagriva
