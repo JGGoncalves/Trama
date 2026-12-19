@@ -144,6 +144,7 @@ export interface DocumentLayoutConfig {
   language?: 'english' | 'portuguese' | 'spanish';
   includeToc?: boolean;
   typstBibStyle?: string;
+  typstMode?: 'managed' | 'custom';
   authors: AuthorEntry[];
   abstractText?: string;
   keywords?: string;

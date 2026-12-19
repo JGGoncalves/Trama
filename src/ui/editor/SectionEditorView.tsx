@@ -755,6 +755,21 @@ export function SectionEditorView({
           <div className="row" style={{ justifyContent: 'space-between' }}>
             <strong style={{ fontSize: 13 }}>Document Setup (Typst Helper)</strong>
             <div className="row" style={{ gap: 6 }}>
+              <select
+                className="select"
+                style={{ width: 'auto', padding: '4px 8px', fontSize: 12 }}
+                value={docConfig.typstMode ?? 'managed'}
+                onChange={(e) =>
+                  setDocConfig({
+                    ...docConfig,
+                    typstMode: e.target.value as 'managed' | 'custom'
+                  })
+                }
+                title="Managed regenerates trama-manuscript.typ on compile. Custom compiles editor/trama-custom.typ without overwriting it."
+              >
+                <option value="managed">Typst: Managed</option>
+                <option value="custom">Typst: Custom (trama-custom.typ)</option>
+              </select>
               {onImportLaTeX && (
                 <label className="btn btn-sm btn-primary" style={{ cursor: 'pointer' }}>
                   Import .tex

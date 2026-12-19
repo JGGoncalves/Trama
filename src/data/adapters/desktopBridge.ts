@@ -168,25 +168,27 @@ export async function getDesktopPublishingEngines(): Promise<PublishingEnginesSt
 export async function compileDesktopTypstToPdf(
   typContent: string,
   bibContent: string,
-  defaultName: string
+  defaultName: string,
+  useCustomTypst?: boolean
 ): Promise<{ ok: boolean; saved_path: string | null; message: string } | null> {
   const tauri = getTauriInternals();
   if (!tauri) return null;
   return tauri.invoke<{ ok: boolean; saved_path: string | null; message: string }>(
     'compile_typst_to_pdf',
-    { typContent, bibContent, defaultName }
+    { typContent, bibContent, defaultName, useCustomTypst }
   );
 }
 
 export async function previewDesktopTypstPdf(
   typContent: string,
-  bibContent: string
+  bibContent: string,
+  useCustomTypst?: boolean
 ): Promise<{ ok: boolean; saved_path: string | null; message: string } | null> {
   const tauri = getTauriInternals();
   if (!tauri) return null;
   return tauri.invoke<{ ok: boolean; saved_path: string | null; message: string }>(
     'preview_typst_pdf',
-    { typContent, bibContent }
+    { typContent, bibContent, useCustomTypst }
   );
 }
 

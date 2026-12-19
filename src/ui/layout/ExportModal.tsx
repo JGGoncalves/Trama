@@ -158,6 +158,7 @@ export function ExportModal({
       }
     : project;
 
+  const useCustomTypst = project.documentConfig?.typstMode === 'custom';
   const mdContent = exportProjectToMarkdown(effectiveTypstProject, citationStyle);
   const cardsMdContent = exportNoteCardsToMarkdown(effectiveTypstProject);
   const texContent = exportProjectToLaTeX(effectiveTypstProject, citationStyle);
@@ -414,7 +415,8 @@ export function ExportModal({
                   const res = await compileDesktopTypstToPdf(
                     typContent,
                     bibContent,
-                    `trama-manuscript-${citationStyle}.pdf`
+                    `trama-manuscript-${citationStyle}.pdf`,
+                    useCustomTypst
                   );
                   if (res?.ok) setStatus(res.message);
                   else if (res) setError(res.message);
@@ -441,7 +443,7 @@ export function ExportModal({
                 setError(null);
                 setStatus(null);
                 try {
-                  const res = await previewDesktopTypstPdf(typContent, bibContent);
+                  const res = await previewDesktopTypstPdf(typContent, bibContent, useCustomTypst);
                   if (res?.ok) setStatus(res.message);
                   else if (res) setError(res.message);
                 } catch (err) {
@@ -451,7 +453,7 @@ export function ExportModal({
               title="Compile and open Typst PDF preview in your system PDF viewer"
             >
               <FileText size={14} />
-              Preview Typst PDF
+              {useCustomTypst ? 'Preview Custom Typst' : 'Preview Typst PDF'}
             </button>
           )}
           <button className="btn" disabled={docxBusy} onClick={handleExportDocx}>

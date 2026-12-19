@@ -399,6 +399,7 @@ fn compile_typst_workspace(
     app: &tauri::AppHandle,
     typ_content: &str,
     bib_content: &str,
+    use_custom_typst: bool,
 ) -> Result<Result<PathBuf, String>, String> {
     let Some((_, typst_bin)) = find_binary(&["typst"]) else {
         return Ok(Err("Typst binary not found.".to_string()));
@@ -408,17 +409,29 @@ fn compile_typst_workspace(
     let editor_dir = ws.join("editor");
     fs::create_dir_all(&editor_dir).map_err(|e| format!("Failed to create editor dir: {e}"))?;
 
-    let typ_path = editor_dir.join("trama-manuscript.typ");
+    let managed_typ_path = editor_dir.join("trama-manuscript.typ");
+    let custom_typ_path = editor_dir.join("trama-custom.typ");
     let bib_path = editor_dir.join("trama-references.bib");
     let abnt_csl_path = editor_dir.join("abnt.csl");
     let pdf_path = editor_dir.join("trama-typst-output.pdf");
-    fs::write(&typ_path, typ_content).map_err(|e| format!("Failed to write .typ: {e}"))?;
+
     fs::write(&bib_path, bib_content).map_err(|e| format!("Failed to write .bib: {e}"))?;
     fs::write(&abnt_csl_path, ABNT_CSL).map_err(|e| format!("Failed to write abnt.csl: {e}"))?;
 
+    let entry_file = if use_custom_typst {
+        if !custom_typ_path.exists() {
+            fs::write(&custom_typ_path, typ_content)
+                .map_err(|e| format!("Failed to initialize trama-custom.typ: {e}"))?;
+        }
+        "trama-custom.typ"
+    } else {
+        fs::write(&managed_typ_path, typ_content).map_err(|e| format!("Failed to write .typ: {e}"))?;
+        "trama-manuscript.typ"
+    };
+
     let output = Command::new(&typst_bin)
         .current_dir(&editor_dir)
-        .args(["compile", "trama-manuscript.typ", "trama-typst-output.pdf"])
+        .args(["compile", entry_file, "trama-typst-output.pdf"])
         .output()
         .map_err(|e| format!("Failed to run typst: {e}"))?;
 
@@ -594,8 +607,14 @@ fn preview_typst_pdf(
     app: tauri::AppHandle,
     typ_content: String,
     bib_content: String,
+    use_custom_typst: Option<bool>,
 ) -> Result<PandocExportResult, String> {
-    let pdf_path = match compile_typst_workspace(&app, &typ_content, &bib_content)? {
+    let pdf_path = match compile_typst_workspace(
+        &app,
+        &typ_content,
+        &bib_content,
+        use_custom_typst.unwrap_or(false),
+    )? {
         Ok(p) => p,
         Err(msg) => {
             return Ok(PandocExportResult {
@@ -634,8 +653,14 @@ fn compile_typst_to_pdf(
     typ_content: String,
     bib_content: String,
     default_name: String,
+    use_custom_typst: Option<bool>,
 ) -> Result<PandocExportResult, String> {
-    let pdf_path = match compile_typst_workspace(&app, &typ_content, &bib_content)? {
+    let pdf_path = match compile_typst_workspace(
+        &app,
+        &typ_content,
+        &bib_content,
+        use_custom_typst.unwrap_or(false),
+    )? {
         Ok(p) => p,
         Err(msg) => {
             return Ok(PandocExportResult {
