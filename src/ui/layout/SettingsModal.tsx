@@ -29,6 +29,7 @@ import {
   type AppSettings,
   type DefaultEditorViewMode
 } from '../state/useAppSettings';
+import { tr, type I18nKey } from '../i18n/tr';
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -78,6 +79,8 @@ export function SettingsModal({
   const [searchQuery, setSearchQuery] = useState('');
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   const [copiedReport, setCopiedReport] = useState(false);
+  const lang = settings.general.language;
+  const t = (key: I18nKey) => tr(lang, key);
   const isDesktop = isTauriDesktop();
 
   useEffect(() => {
@@ -100,9 +103,12 @@ export function SettingsModal({
     const q = searchQuery.trim().toLowerCase();
     if (!q) return SECTIONS;
     return SECTIONS.filter(
-      (s) => s.label.toLowerCase().includes(q) || s.keywords.toLowerCase().includes(q)
+      (s) =>
+        s.label.toLowerCase().includes(q) ||
+        t(`settings.section.${s.id}` as I18nKey).toLowerCase().includes(q) ||
+        s.keywords.toLowerCase().includes(q)
     );
-  }, [searchQuery]);
+  }, [searchQuery, lang]);
 
   function resetCurrentSection() {
     switch (activeSection) {
@@ -220,7 +226,7 @@ export function SettingsModal({
             <input
               className="input"
               style={{ paddingLeft: 28, fontSize: 12.5 }}
-              placeholder="Buscar ajustes..."
+              placeholder={t('settings.search')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
@@ -237,7 +243,7 @@ export function SettingsModal({
               >
                 <span className="nav-item-left" style={{ gap: 8 }}>
                   {sectionIcon(s.id)}
-                  <span>{s.label}</span>
+                  <span>{t(`settings.section.${s.id}` as I18nKey)}</span>
                 </span>
               </button>
             ))}
@@ -254,7 +260,7 @@ export function SettingsModal({
                 }}
               >
                 <Sparkles size={13} />
-                Guided Tour
+                {t('settings.guidedTour')}
               </button>
             )}
             <button
@@ -266,7 +272,7 @@ export function SettingsModal({
               }}
             >
               <Sparkles size={13} />
-              Setup Guide
+              {t('settings.setupGuide')}
             </button>
           </div>
         </aside>
@@ -282,12 +288,12 @@ export function SettingsModal({
         >
           <div className="row" style={{ justifyContent: 'space-between' }}>
             <h3 style={{ margin: 0, fontFamily: 'var(--font-serif)' }}>
-              {SECTIONS.find((s) => s.id === activeSection)?.label ?? 'Settings'}
+              {t(`settings.section.${activeSection}` as I18nKey)}
             </h3>
             <div className="row" style={{ gap: 6 }}>
               <button type="button" className="btn btn-sm btn-ghost" onClick={resetCurrentSection}>
                 <RotateCcw size={13} />
-                Restaurar padrão
+                {t('settings.reset')}
               </button>
               <button
                 type="button"
@@ -304,16 +310,16 @@ export function SettingsModal({
             <div className="stack" style={{ gap: 12 }}>
               <div className="card row" style={{ justifyContent: 'space-between' }}>
                 <div>
-                  <strong style={{ fontSize: 13 }}>Tema</strong>
-                  <div className="topbar-meta">Aparência clara ou escura da interface.</div>
+                  <strong style={{ fontSize: 13 }}>{t('settings.theme')}</strong>
+                  <div className="topbar-meta">{t('settings.themeDesc')}</div>
                 </div>
                 <button type="button" className="btn btn-sm" onClick={onToggleTheme}>
                   {theme === 'light' ? <Moon size={14} /> : <Sun size={14} />}
-                  {theme === 'light' ? 'Escuro' : 'Claro'}
+                  {theme === 'light' ? t('settings.themeDark') : t('settings.themeLight')}
                 </button>
               </div>
               <div className="field">
-                <label>Idioma</label>
+                <label>{t('settings.language')}</label>
                 <select
                   className="select"
                   value={settings.general.language}
@@ -328,6 +334,7 @@ export function SettingsModal({
                 >
                   <option value="en">English</option>
                   <option value="pt-BR">Português (BR)</option>
+                  <option value="es">Español</option>
                 </select>
               </div>
               <label className="row" style={{ gap: 8, cursor: 'pointer', fontSize: 13 }}>
@@ -336,7 +343,7 @@ export function SettingsModal({
                   checked={settings.showWordCount}
                   onChange={(e) => onUpdateSettings({ showWordCount: e.target.checked })}
                 />
-                Exibir contagem de palavras no Editor
+                {t('settings.showWordCount')}
               </label>
             </div>
           )}
@@ -598,7 +605,7 @@ export function SettingsModal({
               </div>
               <div>
                 <p className="topbar-meta" style={{ margin: '0 0 8px' }}>
-                  Privacidade: o relatório usa uma allowlist (sem caminhos absolutos, títulos de manuscritos, citeKeys ou trechos de notas).
+                  {t('settings.privacyNote')}
                 </p>
                 <pre
                   className="card mono"
@@ -620,7 +627,7 @@ export function SettingsModal({
                   )}
                 </pre>
                 <button type="button" className="btn btn-sm" onClick={() => void handleCopyBugReport()}>
-                  {copiedReport ? 'Relatório copiado!' : 'Copiar relatório de bug'}
+                  {copiedReport ? t('settings.copiedReport') : t('settings.copyBugReport')}
                 </button>
               </div>
             </div>

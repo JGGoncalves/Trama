@@ -32,6 +32,7 @@ import { KnowledgeGraphView } from './ui/graph/KnowledgeGraphView';
 import { SectionEditorView } from './ui/editor/SectionEditorView';
 import { ExportModal } from './ui/layout/ExportModal';
 import { GuidedTourModal } from './ui/layout/GuidedTourModal';
+import { tr } from './ui/i18n/tr';
 import { OnboardingModal } from './ui/layout/OnboardingModal';
 import { SettingsModal } from './ui/layout/SettingsModal';
 import { ShortcutsModal } from './ui/layout/ShortcutsModal';
@@ -98,6 +99,7 @@ export function App() {
   });
 
   const { settings, updateSettings, resetSettings } = useAppSettings();
+  const lang = settings.general.language;
   const [exportOpen, setExportOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(() => {
     if (typeof window === 'undefined' || !window.localStorage) return false;
@@ -281,73 +283,79 @@ export function App() {
 
         <nav className="nav-list" style={{ width: '100%' }}>
           <button
+            data-tour-id="discover"
             className={`nav-item ${activeTab === 'discover' ? 'active' : ''}`}
             onClick={() => setActiveTab('discover')}
-            title="Discover"
+            title={tr(lang, 'nav.discover')}
           >
             <span className="nav-item-left">
               <Globe size={17} />
-              {!sidebarCollapsed && 'Discover'}
+              {!sidebarCollapsed && tr(lang, 'nav.discover')}
             </span>
           </button>
 
           <button
+            data-tour-id="library"
             className={`nav-item ${activeTab === 'library' ? 'active' : ''}`}
             onClick={() => setActiveTab('library')}
-            title="Library"
+            title={tr(lang, 'nav.library')}
           >
             <span className="nav-item-left">
               <BookOpen size={17} />
-              {!sidebarCollapsed && 'Library'}
+              {!sidebarCollapsed && tr(lang, 'nav.library')}
             </span>
             {!sidebarCollapsed && <span className="nav-count">{project.references.length}</span>}
           </button>
 
           <button
+            data-tour-id="notes"
             className={`nav-item ${activeTab === 'notes' ? 'active' : ''}`}
             onClick={() => {
               setNoteRefFilter('');
               setActiveTab('notes');
             }}
-            title="Notes"
+            title={tr(lang, 'nav.notes')}
           >
             <span className="nav-item-left">
               <StickyNote size={17} />
-              {!sidebarCollapsed && 'Notes'}
+              {!sidebarCollapsed && tr(lang, 'nav.notes')}
             </span>
             {!sidebarCollapsed && <span className="nav-count">{project.noteCards.length}</span>}
           </button>
 
           <button
+            data-tour-id="reader"
             className={`nav-item ${activeTab === 'reader' ? 'active' : ''}`}
             onClick={() => setActiveTab('reader')}
-            title="PDF Reader"
+            title={tr(lang, 'nav.reader')}
           >
             <span className="nav-item-left">
               <BookOpenCheck size={17} />
-              {!sidebarCollapsed && 'PDF Reader'}
+              {!sidebarCollapsed && tr(lang, 'nav.reader')}
             </span>
           </button>
 
           <button
+            data-tour-id="graph"
             className={`nav-item ${activeTab === 'graph' ? 'active' : ''}`}
             onClick={() => setActiveTab('graph')}
-            title="Graph"
+            title={tr(lang, 'nav.graph')}
           >
             <span className="nav-item-left">
               <Network size={17} />
-              {!sidebarCollapsed && 'Graph'}
+              {!sidebarCollapsed && tr(lang, 'nav.graph')}
             </span>
           </button>
 
           <button
+            data-tour-id="editor"
             className={`nav-item ${activeTab === 'editor' ? 'active' : ''}`}
             onClick={() => setActiveTab('editor')}
-            title="Editor"
+            title={tr(lang, 'nav.editor')}
           >
             <span className="nav-item-left">
               <FileText size={17} />
-              {!sidebarCollapsed && 'Editor'}
+              {!sidebarCollapsed && tr(lang, 'nav.editor')}
             </span>
             {!sidebarCollapsed && <span className="nav-count">{project.sections.length}</span>}
           </button>

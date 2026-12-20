@@ -14,7 +14,7 @@ export interface AppSettings {
   showWordCount: boolean;
   // Modular v2 sections (Obsidian-inspired)
   general: {
-    language: 'en' | 'pt-BR';
+    language: 'en' | 'pt-BR' | 'es';
     themePreference: ThemePreference;
     defaultZoomPercent: number;
   };
