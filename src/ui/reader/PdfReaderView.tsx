@@ -425,6 +425,13 @@ export function PdfReaderView({
   }, [orderedSections, targetSectionId]);
 
   useEffect(() => {
+    const viewer = highlighterUtilsRef.current?.getViewer();
+    if (viewer) {
+      viewer.currentScaleValue = String(scale);
+    }
+  }, [scale]);
+
+  useEffect(() => {
     setPageDraft(String(visiblePage));
   }, [visiblePage]);
 
@@ -1179,7 +1186,7 @@ export function PdfReaderView({
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => setScale((s) => Math.max(0.75, +(s - 0.15).toFixed(2)))}
+                  onClick={() => setScale((s) => Math.max(0.5, +(s - 0.15).toFixed(2)))}
                   title="Zoom out"
                 >
                   <ZoomOut size={14} />
@@ -1192,6 +1199,14 @@ export function PdfReaderView({
                   title="Zoom in"
                 >
                   <ZoomIn size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setScale(0.65)}
+                  title="Fit width for narrow viewports"
+                >
+                  Fit
                 </button>
                 <span className="topbar-meta" style={{ marginLeft: 6 }}>
                   Page:

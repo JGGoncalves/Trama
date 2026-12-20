@@ -189,11 +189,18 @@ export function exportNoteCardsToMarkdown(project: ResearchProject): string {
 }
 
 function escapeLaTeX(text: string): string {
-  return text
-    .replace(/([%$&#_])/g, '\\$1')
-    .replace(/\[@([a-zA-Z0-9_-]+)(?:,\s*([^\]]+))?\]/g, (_m, key: string, loc?: string) =>
-      loc ? `\\cite[${loc}]{${key}}` : `\\cite{${key}}`
-    );
+  const tokens: string[] = [];
+  const tokenized = text.replace(
+    /\[@([a-zA-Z0-9_-]+)(?:,\s*([^\]]+))?\]/g,
+    (_m, key: string, loc?: string) => {
+      const idx = tokens.length;
+      const safeLoc = loc ? loc.replace(/([%$&#_])/g, '\\$1') : '';
+      tokens.push(loc ? `\\cite[${safeLoc}]{${key}}` : `\\cite{${key}}`);
+      return `@@TRAMACITE${idx}@@`;
+    }
+  );
+  const escaped = tokenized.replace(/([%$&#_])/g, '\\$1');
+  return escaped.replace(/@@TRAMACITE(\d+)@@/g, (_m, idx: string) => tokens[Number(idx)] ?? '');
 }
 
 export function exportProjectToLaTeX(
@@ -487,9 +494,9 @@ function formatTypstInline(
   }
 
   tokenized = tokenized
-    .replace(/\[\^([a-zA-Z0-9_-]+)\]/g, (_m, id: string) => {
+    .replace(/\[\^([a-zA-Z0-9_-]+)\]/g, (full, id: string) => {
       const note = footnotes.get(id);
-      if (!note) return '';
+      if (!note) return full;
       const idx = tokens.length;
       tokens.push(`#footnote[${escapeTypst(note)}]`);
       return `@@TYPSTTOK${idx}@@`;
@@ -657,9 +664,10 @@ function markdownToTypstBody(
       const fullCap = noteText ? `${capText} (${noteText})` : capText;
       const labelSuffix = imgMatch[3] ? ` <${imgMatch[3]}>` : '';
       const src = imgMatch[2]!.trim().replace(/^trama-asset:\/\//, 'assets/');
-      if (src.startsWith('assets/')) {
+      if (src.startsWith('assets/') && !src.includes('..')) {
+        const escapedSrc = src.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
         out.push(
-          `#figure(image("${src}", width: 80%), caption: [${escapeTypst(fullCap)}])${labelSuffix}`
+          `#figure(image("${escapedSrc}", width: 80%), caption: [${escapeTypst(fullCap)}])${labelSuffix}`
         );
       } else {
         out.push(`#align(center)[#emph[Figure: ${escapeTypst(fullCap)}]]`);

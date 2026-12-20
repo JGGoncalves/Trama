@@ -890,8 +890,14 @@ export function SectionEditorView({
             placeholder="Short subtitle or project description (optional)"
           />
 
-          <div className="row" style={{ gap: 8 }}>
-            <div className="field" style={{ flex: 1, minWidth: 110 }}>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+              gap: 10
+            }}
+          >
+            <div className="field" style={{ minWidth: 0 }}>
               <label>Page Size</label>
               <select
                 className="select"
@@ -1552,8 +1558,11 @@ export function SectionEditorView({
                           cursor: 'pointer',
                           minWidth: 0,
                           padding: 0,
-                          overflowWrap: 'break-word',
+                          overflowWrap: 'normal',
                           wordBreak: 'normal',
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
                           fontWeight: isSelected ? 600 : 500,
                           color: 'var(--text-primary)'
                         }}
@@ -2082,16 +2091,17 @@ export function SectionEditorView({
                         />
                         <input
                           className="input"
-                          style={{ paddingLeft: 30 }}
+                          style={{ paddingLeft: 30, width: '100%' }}
                           autoFocus
                           placeholder="Search notes, concepts, authors, or titles..."
                           value={quickQuery}
                           onChange={(e) => setQuickQuery(e.target.value)}
                         />
                       </div>
+                      <div className="row" style={{ gap: 8, width: '100%', flexWrap: 'wrap' }}>
                       <select
                         className="select"
-                        style={{ width: 'auto', minWidth: 165 }}
+                        style={{ flex: 1, minWidth: 165 }}
                         value={citationPlacement}
                         onChange={(e) => setCitationPlacement(e.target.value as CitationPlacement)}
                       >
@@ -2100,7 +2110,7 @@ export function SectionEditorView({
                       </select>
                       <select
                         className="select"
-                        style={{ width: 'auto', minWidth: 175 }}
+                        style={{ flex: 1, minWidth: 175 }}
                         value={citeIncludeText}
                         onChange={(e) =>
                           setCiteIncludeText(e.target.value as 'ref_only' | 'with_quote')
@@ -2110,6 +2120,7 @@ export function SectionEditorView({
                         <option value="ref_only">Reference only</option>
                         <option value="with_quote">Direct quote + reference</option>
                       </select>
+                      </div>
                     </div>
                     <div className="stack" style={{ maxHeight: 200, overflowY: 'auto', gap: 6 }}>
                       {quickMatches.map((m, idx) => (

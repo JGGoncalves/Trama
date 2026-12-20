@@ -1,4 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
+import { renderLatexMathToUnicode } from '../../domain/editor/markdownLatex';
+
+function formatDiscoverAbstract(text: string): string {
+  return text.replace(/\$([^$]+)\$/g, (_m, inner: string) => {
+    const cleaned = inner
+      .replace(/\\(?:left|right)\b/g, '')
+      .replace(/\\(?:mathcal|mathrm|mathbf|mathit|text|operatorname)\{([^}]*)\}/g, '$1')
+      .replace(/\\([a-zA-Z]+)/g, (_cm, cmd: string) => (cmd.length === 1 ? cmd : `\\${cmd}`));
+    return renderLatexMathToUnicode(cleaned).replace(/\s+/g, ' ').trim();
+  });
+}
 import {
   BookOpen,
   Copy,
@@ -609,7 +620,7 @@ export function DiscoverView({
                           overflow: 'hidden'
                         }}
                       >
-                        {cand.abstract}
+                        {formatDiscoverAbstract(cand.abstract)}
                       </p>
                     )}
                   </div>
@@ -733,7 +744,9 @@ export function DiscoverView({
             >
               <strong style={{ fontSize: 12.5 }}>Abstract</strong>
               <p style={{ margin: 0, fontSize: 13, lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
-                {selected.abstract || 'No abstract available from this source.'}
+                {selected.abstract
+                  ? formatDiscoverAbstract(selected.abstract)
+                  : 'No abstract available from this source.'}
               </p>
             </div>
 

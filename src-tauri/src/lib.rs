@@ -175,9 +175,21 @@ fn build_http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("HTTP client error: {e}"))
 }
 
+fn sanitize_file_name(file_name: &str) -> Result<&str, String> {
+    if file_name.is_empty()
+        || file_name.contains('/')
+        || file_name.contains('\\')
+        || file_name.contains("..")
+    {
+        return Err(format!("Invalid file name: {file_name}"));
+    }
+    Ok(file_name)
+}
+
 #[tauri::command]
 fn load_project_json(app: tauri::AppHandle, file_name: String) -> Result<Option<String>, String> {
-    let path = workspace_dir(&app)?.join(file_name);
+    let safe_name = sanitize_file_name(&file_name)?;
+    let path = workspace_dir(&app)?.join(safe_name);
     if !path.exists() {
         return Ok(None);
     }
@@ -192,15 +204,17 @@ fn save_project_json(
     file_name: String,
     payload: String,
 ) -> Result<(), String> {
+    let safe_name = sanitize_file_name(&file_name)?;
     let ws = workspace_dir(&app)?;
-    fs::write(ws.join(file_name), &payload).map_err(|e| format!("Failed to save project: {e}"))?;
+    fs::write(ws.join(safe_name), &payload).map_err(|e| format!("Failed to save project: {e}"))?;
     sync_project_folders(&ws, &payload);
     Ok(())
 }
 
 #[tauri::command]
 fn clear_project_json(app: tauri::AppHandle, file_name: String) -> Result<(), String> {
-    let path = workspace_dir(&app)?.join(file_name);
+    let safe_name = sanitize_file_name(&file_name)?;
+    let path = workspace_dir(&app)?.join(safe_name);
     if path.exists() {
         fs::remove_file(path).map_err(|e| format!("Failed to clear project: {e}"))?;
     }

@@ -1023,7 +1023,9 @@ export function LibraryView({
 
         {filtered.length === 0 && (
           <div className="card" style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
-            No references match the current filters.
+            {references.length === 0
+              ? 'No references yet. Use Discover, Import PDF, or New Reference to add your first source.'
+              : 'No references match the current filters.'}
           </div>
         )}
       </div>

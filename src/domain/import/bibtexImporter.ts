@@ -30,8 +30,9 @@ function extractBalancedBlock(
   let depth = 0;
   for (let i = startIdx; i < input.length; i++) {
     const ch = input[i];
-    const escaped = i > 0 && input[i - 1] === '\\';
-    if (escaped) continue;
+    let backslashes = 0;
+    for (let j = i - 1; j >= 0 && input[j] === '\\'; j--) backslashes += 1;
+    if (backslashes % 2 === 1) continue;
     if (ch === openCh) depth += 1;
     else if (ch === closeCh) {
       depth -= 1;

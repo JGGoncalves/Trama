@@ -36,6 +36,7 @@
 }
 
 [data-theme='dark'] {
+  color-scheme: dark;
   --bg-page: #13110f;
   --bg-surface: #1c1916;
   --bg-subtle: #26221e;
@@ -292,6 +293,13 @@ textarea {
 [data-theme='dark'] .btn-primary {
   color: #161310;
   font-weight: 600;
+}
+
+[data-theme='dark'] .btn-primary:disabled {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-muted);
+  opacity: 0.85;
 }
 
 button:focus-visible,
