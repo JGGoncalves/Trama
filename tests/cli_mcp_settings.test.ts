@@ -143,6 +143,54 @@ describe('MCP write safety (dry-run)', () => {
       expect(parityDoc).toContain(tool);
     }
   });
+
+  it('lints orphan citeKeys, lists/restores snapshots safely, and checks parity', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trama-alpha-'));
+    try {
+      const projectPath = path.join(tmpDir, 'trama-project.json');
+      fs.writeFileSync(
+        projectPath,
+        JSON.stringify({
+          id: 'p1',
+          title: 'Alpha Round',
+          references: [],
+          sections: [
+            { id: 's1', title: 'Intro', order: 0, content: 'Uncited paragraph.' },
+            { id: 's2', title: 'Body', order: 1, content: 'Orphan [@missing2026].' }
+          ]
+        }),
+        'utf8'
+      );
+
+      const lint = runMcpTool('trama_manuscript_lint', { workspace_path: tmpDir });
+      expect(lint.ok).toBe(true);
+      expect((lint.data as { issueCount: number }).issueCount).toBe(2);
+
+      const writeRes = runMcpTool(
+        'trama_note_upsert',
+        { workspace_path: tmpDir, id: 'n1', content: 'Snapshot seed' },
+        { dryRun: false }
+      );
+      expect(writeRes.ok).toBe(true);
+
+      const listRes = runMcpTool('trama_snapshot_list', { workspace_path: tmpDir });
+      expect(listRes.ok).toBe(true);
+      const snapshots = (listRes.data as { snapshots: Array<{ name: string }> }).snapshots;
+      expect(snapshots.length).toBeGreaterThanOrEqual(1);
+
+      const badRestore = runMcpTool('trama_snapshot_restore', {
+        workspace_path: tmpDir,
+        snapshotName: '../escape.json',
+        dryRun: true
+      });
+      expect(badRestore.ok).toBe(false);
+
+      const parity = runMcpTool('trama_parity_check', { workspace_path: tmpDir });
+      expect(parity.ok).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('Settings v1 -> v2 migration', () => {

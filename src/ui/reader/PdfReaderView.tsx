@@ -387,6 +387,7 @@ export function PdfReaderView({
   stagedPassagesRef.current = stagedPassages;
 
   const [highlightPopup, setHighlightPopup] = useState<HighlightPopupState | null>(null);
+  const popupOpenedAtRef = useRef(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const readerContainerRef = useRef<HTMLDivElement | null>(null);
   const [showManualForm, setShowManualForm] = useState(false);
@@ -770,6 +771,9 @@ export function PdfReaderView({
         return;
       }
     }
+    if (highlightPopup && Date.now() - popupOpenedAtRef.current > 250) {
+      setHighlightPopup(null);
+    }
   }
 
   async function handleSelectPdf(e: ChangeEvent<HTMLInputElement>) {
@@ -843,6 +847,7 @@ export function PdfReaderView({
     const firstPage = staged[0]?.page ?? detectedPage;
     const classification = classifyHighlightedText(combinedText);
 
+    popupOpenedAtRef.current = Date.now();
     setHighlightPopup({
       text: combinedText,
       originalText: combinedText,
@@ -1130,17 +1135,6 @@ export function PdfReaderView({
             ))}
           </select>
 
-          <label className="btn" style={{ cursor: 'pointer' }}>
-            <FileUp size={15} />
-            {pdfName ? 'Replace PDF' : 'Attach PDF'}
-            <input
-              type="file"
-              accept="application/pdf"
-              style={{ display: 'none' }}
-              onChange={handleSelectPdf}
-            />
-          </label>
-
           <button
             type="button"
             className={`btn ${isFullscreen ? 'btn-primary' : ''}`}
@@ -1203,8 +1197,15 @@ export function PdfReaderView({
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => setScale(0.65)}
-                  title="Fit width for narrow viewports"
+                  onClick={() => {
+                    const viewer = highlighterUtilsRef.current?.getViewer();
+                    if (!viewer) return;
+                    const nextMode =
+                      viewer.currentScaleValue === 'page-width' ? 'page-fit' : 'page-width';
+                    viewer.currentScaleValue = nextMode;
+                    setScale(+(viewer.currentScale || 1).toFixed(2));
+                  }}
+                  title="Toggle auto Fit Width / Fit Height to screen"
                 >
                   Fit
                 </button>

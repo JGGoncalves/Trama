@@ -12,6 +12,7 @@ import {
   acquireWorkspaceLock,
   checkWorkspaceLock,
   formatCliError,
+  sanitizeFileName,
   validateWorkspacePath
 } from './guardrails';
 
@@ -36,7 +37,13 @@ export const MCP_TOOLS = [
   'trama_reference_import_preview',
   'trama_reference_import_apply',
   'trama_manuscript_section_inspect',
-  'trama_manuscript_section_update'
+  'trama_manuscript_section_update',
+  'trama_manuscript_lint',
+  'trama_snapshot_list',
+  'trama_snapshot_restore',
+  'trama_parity_check',
+  'trama_library_merge',
+  'trama_reviewer_critique'
 ] as const;
 
 export function loadProjectFromWorkspace(workspacePath: string): {
@@ -82,6 +89,29 @@ export function loadProjectFromWorkspace(workspacePath: string): {
     links: s.links ?? []
   }));
   return { root, projectFile: found, project };
+}
+
+function withLockedProjectMutation<T>(
+  workspacePath: string,
+  tool: string,
+  forceUnlock: boolean,
+  mutate: (ctx: { root: string; projectFile: string; project: ResearchProject }) => T
+): { snapshotPath: string; result: T } {
+  const root = validateWorkspacePath(workspacePath);
+  const lock = acquireWorkspaceLock(root, { tool, mode: 'apply', forceUnlock });
+  try {
+    const ctx = loadProjectFromWorkspace(root);
+    const snapshotPath = path.join(root, '.trama', `snapshot-${Date.now()}.json`);
+    fs.mkdirSync(path.dirname(snapshotPath), { recursive: true });
+    fs.writeFileSync(snapshotPath, JSON.stringify(ctx.project, null, 2), 'utf8');
+    const result = mutate(ctx);
+    const tmpPath = `${ctx.projectFile}.tmp-${process.pid}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(ctx.project, null, 2), 'utf8');
+    fs.renameSync(tmpPath, ctx.projectFile);
+    return { snapshotPath, result };
+  } finally {
+    lock.release();
+  }
 }
 
 export function runMcpTool(
@@ -222,6 +252,216 @@ export function runMcpTool(
         } finally {
           lock.release();
         }
+      }
+
+      case 'trama_manuscript_lint': {
+        const knownKeys = new Set(project.references.map((r) => r.citeKey));
+        const issues: Array<{ sectionId: string; kind: string; detail: string }> = [];
+        for (const sec of project.sections) {
+          const text = sec.content ?? '';
+          const cites = [...text.matchAll(/\[@([a-zA-Z0-9_-]+)/g)].map((m) => m[1]!);
+          if (text.trim().length > 0 && cites.length === 0) {
+            issues.push({
+              sectionId: sec.id,
+              kind: 'section_without_citation',
+              detail: `Section "${sec.title}" has content but no citations.`
+            });
+          }
+          for (const key of new Set(cites)) {
+            if (!knownKeys.has(key)) {
+              issues.push({
+                sectionId: sec.id,
+                kind: 'orphan_cite_key',
+                detail: `Citation @${key} not found in project.references.`
+              });
+            }
+          }
+        }
+        return {
+          ok: true,
+          tool,
+          data: { issueCount: issues.length, issues }
+        };
+      }
+
+      case 'trama_snapshot_list': {
+        const tramaDir = path.join(root, '.trama');
+        if (!fs.existsSync(tramaDir)) {
+          return { ok: true, tool, data: { count: 0, snapshots: [] } };
+        }
+        const snapshots = fs
+          .readdirSync(tramaDir)
+          .filter((f) => f.startsWith('snapshot-') && f.endsWith('.json'))
+          .sort()
+          .reverse()
+          .map((name) => {
+            const st = fs.statSync(path.join(tramaDir, name));
+            return { name, sizeBytes: st.size, mtime: st.mtime.toISOString() };
+          });
+        return { ok: true, tool, data: { count: snapshots.length, snapshots } };
+      }
+
+      case 'trama_snapshot_restore': {
+        const name = sanitizeFileName(String(args.snapshotName ?? ''));
+        if (!name.startsWith('snapshot-') || !name.endsWith('.json')) {
+          throw new CliError('INVALID_SNAPSHOT', `Invalid snapshot name: ${name}`, {
+            field: 'snapshotName'
+          });
+        }
+        const snapshotPath = path.join(root, '.trama', name);
+        if (!fs.existsSync(snapshotPath)) {
+          throw new CliError('SNAPSHOT_NOT_FOUND', `Snapshot not found: ${name}`, {
+            file: snapshotPath
+          });
+        }
+        const restoredRaw = fs.readFileSync(snapshotPath, 'utf8');
+        JSON.parse(restoredRaw); // validate JSON before touching disk
+        if (dryRun) {
+          return {
+            ok: true,
+            tool,
+            dryRun: true,
+            data: { wouldRestore: name, target: projectFile }
+          };
+        }
+        const lock = acquireWorkspaceLock(root, { tool, mode: 'apply' });
+        try {
+          const safetyBackup = path.join(root, '.trama', `snapshot-pre-restore-${Date.now()}.json`);
+          fs.writeFileSync(safetyBackup, fs.readFileSync(projectFile, 'utf8'), 'utf8');
+          fs.writeFileSync(projectFile, restoredRaw, 'utf8');
+          return { ok: true, tool, dryRun: false, data: { restored: name, safetyBackup } };
+        } finally {
+          lock.release();
+        }
+      }
+
+      case 'trama_parity_check': {
+        const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+        const parityPath = [process.cwd(), path.resolve(moduleDir, '..')]
+          .map((r) => path.join(r, 'docs', 'cli-parity.md'))
+          .find((p) => fs.existsSync(p));
+        if (!parityPath) {
+          throw new CliError('PARITY_DOC_MISSING', 'docs/cli-parity.md not found.');
+        }
+        const parityDoc = fs.readFileSync(parityPath, 'utf8');
+        const missingTools = MCP_TOOLS.filter((t) => !parityDoc.includes(t));
+        return {
+          ok: missingTools.length === 0,
+          tool,
+          data: {
+            totalTools: MCP_TOOLS.length,
+            missingTools,
+            parityDoc: 'docs/cli-parity.md'
+          }
+        };
+      }
+
+      case 'trama_reviewer_critique': {
+        const knownKeys = new Set(project.references.map((r) => r.citeKey));
+        const findings: Array<{ severity: 'major' | 'minor'; area: string; message: string }> = [];
+
+        for (const sec of project.sections) {
+          const text = sec.content ?? '';
+          const cites = [...text.matchAll(/\[@([a-zA-Z0-9_-]+)/g)].map((m) => m[1]!);
+          if (text.trim().length > 0 && cites.length === 0) {
+            findings.push({
+              severity: 'major',
+              area: sec.title,
+              message: `Section "${sec.title}" has prose without any citation.`
+            });
+          }
+          for (const key of new Set(cites)) {
+            if (!knownKeys.has(key)) {
+              findings.push({
+                severity: 'major',
+                area: sec.title,
+                message: `Orphan citation @${key} is missing from the library.`
+              });
+            }
+          }
+        }
+
+        for (const note of project.noteCards) {
+          if (note.type === 'citacao_direta' && !note.location?.trim()) {
+            findings.push({
+              severity: 'minor',
+              area: 'Notes',
+              message: `Direct quote note "${note.id}" is missing page/location.`
+            });
+          }
+        }
+
+        const graph = buildKnowledgeGraph(project);
+        const degree = new Map<string, number>();
+        for (const edge of graph.edges) {
+          degree.set(edge.source, (degree.get(edge.source) ?? 0) + 1);
+          degree.set(edge.target, (degree.get(edge.target) ?? 0) + 1);
+        }
+        const weakConcepts = graph.nodes
+          .filter((n) => n.kind === 'concept' && (degree.get(n.id) ?? 0) <= 1)
+          .map((n) => n.label);
+        if (weakConcepts.length > 0) {
+          findings.push({
+            severity: 'minor',
+            area: 'Knowledge Graph',
+            message: `Under-connected concepts (${weakConcepts.length}): ${weakConcepts.slice(0, 5).join(', ')}.`
+          });
+        }
+
+        const majorCount = findings.filter((f) => f.severity === 'major').length;
+        return {
+          ok: true,
+          tool,
+          data: {
+            readOnly: true,
+            verdict: majorCount > 0 ? 'revise' : 'ready_for_advisor',
+            majorCount,
+            minorCount: findings.length - majorCount,
+            findings
+          }
+        };
+      }
+
+      case 'trama_library_merge': {
+        const keepId = String(args.keepId ?? '').trim();
+        const dropId = String(args.dropId ?? '').trim();
+        if (!keepId || !dropId || keepId === dropId) {
+          throw new CliError('INVALID_MERGE_IDS', 'Distinct keepId and dropId are required.', {
+            field: 'keepId'
+          });
+        }
+        const keepRef = project.references.find((r) => r.id === keepId);
+        const dropRef = project.references.find((r) => r.id === dropId);
+        if (!keepRef || !dropRef) {
+          throw new CliError('REFERENCE_NOT_FOUND', 'One or both reference IDs not found.');
+        }
+        if (dryRun) {
+          return {
+            ok: true,
+            tool,
+            dryRun: true,
+            data: { wouldKeep: keepRef.citeKey, wouldDrop: dropRef.citeKey }
+          };
+        }
+        const { snapshotPath, result } = withLockedProjectMutation(
+          workspacePath,
+          tool,
+          args.forceUnlock === true,
+          ({ project: freshProject }) => {
+            const freshKeep = freshProject.references.find((r) => r.id === keepId);
+            const freshDrop = freshProject.references.find((r) => r.id === dropId);
+            if (!freshKeep || !freshDrop) {
+              throw new CliError('REFERENCE_NOT_FOUND', 'One or both reference IDs not found.');
+            }
+            freshKeep.tags = [...new Set([...(freshKeep.tags ?? []), ...(freshDrop.tags ?? [])])];
+            for (const note of freshProject.noteCards) {
+              if (note.referenceId === dropId) note.referenceId = keepId;
+            }
+            freshProject.references = freshProject.references.filter((r) => r.id !== dropId);
+            return { kept: freshKeep.id, dropped: dropId };
+          }
+        );
+        return { ok: true, tool, dryRun: false, data: { ...result, snapshotPath } };
       }
 
       case 'trama_manuscript_section_update': {

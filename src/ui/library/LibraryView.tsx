@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from '
 import {
   BookOpenCheck,
   Download,
+  ExternalLink,
   FileUp,
   Paperclip,
   Pencil,
@@ -10,7 +11,7 @@ import {
   Trash2,
   X
 } from 'lucide-react';
-import { desktopAwareFetch, downloadOpenAccessPdf } from '../../data/adapters/desktopBridge';
+import { desktopAwareFetch, downloadOpenAccessPdf, openExternalUrl } from '../../data/adapters/desktopBridge';
 import { savePdfForReference } from '../../data/adapters/pdfStorage';
 import {
   READING_STATUS_LABELS,
@@ -1005,6 +1006,27 @@ export function LibraryView({
                   <button className="btn btn-sm" onClick={() => onOpenNotesForRef(ref.id)}>
                     Notes ({noteCount})
                   </button>
+                  {(ref.identifier || ref.pdfUrl) && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      title="Open article source website"
+                      onClick={() => {
+                        const rawId = ref.identifier?.trim() ?? '';
+                        const target = /^https?:\/\//i.test(rawId)
+                          ? rawId
+                          : /^10\.\d{4,}\//i.test(rawId)
+                            ? `https://doi.org/${rawId}`
+                            : /^arxiv:/i.test(rawId)
+                              ? `https://arxiv.org/abs/${rawId.replace(/^arxiv:/i, '').trim()}`
+                              : (ref.pdfUrl?.trim() ?? '');
+                        if (target) void openExternalUrl(target);
+                      }}
+                    >
+                      <ExternalLink size={13} />
+                      Website
+                    </button>
+                  )}
                 </div>
               </div>
 

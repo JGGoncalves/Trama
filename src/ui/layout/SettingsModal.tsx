@@ -37,6 +37,7 @@ interface SettingsModalProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onResetSettings: () => void;
   onOpenOnboarding: () => void;
+  onOpenTour?: () => void;
   onClose: () => void;
 }
 
@@ -70,6 +71,7 @@ export function SettingsModal({
   onUpdateSettings,
   onResetSettings,
   onOpenOnboarding,
+  onOpenTour,
   onClose
 }: SettingsModalProps) {
   const [activeSection, setActiveSection] = useState<SettingsSectionId>('general');
@@ -242,6 +244,19 @@ export function SettingsModal({
           </nav>
 
           <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {onOpenTour && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  onClose();
+                  onOpenTour();
+                }}
+              >
+                <Sparkles size={13} />
+                Guided Tour
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-sm"

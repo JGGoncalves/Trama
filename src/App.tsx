@@ -31,6 +31,7 @@ import { PdfReaderView } from './ui/reader/PdfReaderView';
 import { KnowledgeGraphView } from './ui/graph/KnowledgeGraphView';
 import { SectionEditorView } from './ui/editor/SectionEditorView';
 import { ExportModal } from './ui/layout/ExportModal';
+import { GuidedTourModal } from './ui/layout/GuidedTourModal';
 import { OnboardingModal } from './ui/layout/OnboardingModal';
 import { SettingsModal } from './ui/layout/SettingsModal';
 import { ShortcutsModal } from './ui/layout/ShortcutsModal';
@@ -98,6 +99,10 @@ export function App() {
 
   const { settings, updateSettings, resetSettings } = useAppSettings();
   const [exportOpen, setExportOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(() => {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    return !window.localStorage.getItem('trama.tour.seen');
+  });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -177,6 +182,7 @@ export function App() {
       { id: 'act_settings', label: 'Open General Settings', category: 'Settings', onSelect: () => setSettingsOpen(true) },
       { id: 'act_shortcuts', label: 'Keyboard Shortcuts & Syntax Guide', category: 'Help', onSelect: () => setShortcutsOpen(true) },
       { id: 'act_export', label: 'Open Export & Backup', category: 'Action', onSelect: () => setExportOpen(true) },
+      { id: 'act_tour', label: 'Open Guided Tour', category: 'Action', onSelect: () => setTourOpen(true) },
       { id: 'act_new_proj', label: 'New Research Project', category: 'Project', onSelect: () => setNewProjectOpen(true) }
     ];
     if (!project) return base;
@@ -714,7 +720,20 @@ export function App() {
           onUpdateSettings={updateSettings}
           onResetSettings={resetSettings}
           onOpenOnboarding={() => setOnboardingOpen(true)}
+          onOpenTour={() => setTourOpen(true)}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {tourOpen && (
+        <GuidedTourModal
+          onNavigate={(tab) => setActiveTab(tab)}
+          onClose={() => {
+            if (typeof window !== 'undefined' && window.localStorage) {
+              window.localStorage.setItem('trama.tour.seen', '1');
+            }
+            setTourOpen(false);
+          }}
         />
       )}
 

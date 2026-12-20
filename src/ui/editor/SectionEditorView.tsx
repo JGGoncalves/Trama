@@ -2309,6 +2309,11 @@ export function SectionEditorView({
                         {bracketMatches.map((m, idx) => (
                           <button
                             key={`${m.reference.id}_${m.noteCard?.id ?? 'ref'}_b_${idx}`}
+                            ref={(el) => {
+                              if (idx === bracketIndex && el) {
+                                el.scrollIntoView({ block: 'nearest' });
+                              }
+                            }}
                             type="button"
                             onClick={() => handleInsertCitation(m, bracketTrigger.start)}
                             style={{
