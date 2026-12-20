@@ -286,3 +286,10 @@ export async function readDesktopImageAsset(fileName: string): Promise<ArrayBuff
   const bytes = await tauri.invoke<number[]>('read_image_bytes', { fileName });
   return new Uint8Array(bytes).buffer;
 }
+
+export async function setDesktopWindowFullscreen(fullscreen: boolean): Promise<boolean> {
+  const tauri = getTauriInternals();
+  if (!tauri) return false;
+  await tauri.invoke('set_window_fullscreen', { fullscreen });
+  return true;
+}

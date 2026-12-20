@@ -24,6 +24,7 @@ import 'react-pdf-highlighter-extended/dist/esm/style/AreaHighlight.css';
 import 'react-pdf-highlighter-extended/dist/esm/style/PdfHighlighter.css';
 import 'react-pdf-highlighter-extended/dist/esm/style/TextHighlight.css';
 import extendedPdfWorkerUrl from 'react-pdf-highlighter-extended/node_modules/pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { isTauriDesktop, setDesktopWindowFullscreen } from '../../data/adapters/desktopBridge';
 
 type LoadedPdfDoc = Parameters<PdfLoaderProps['children']>[0];
 import {
@@ -387,6 +388,7 @@ export function PdfReaderView({
 
   const [highlightPopup, setHighlightPopup] = useState<HighlightPopupState | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const readerContainerRef = useRef<HTMLDivElement | null>(null);
   const [showManualForm, setShowManualForm] = useState(false);
   const [cardType, setCardType] = useState<NoteCardType>('citacao_direta');
   const [pageInput, setPageInput] = useState('1');
@@ -426,15 +428,87 @@ export function PdfReaderView({
     setPageDraft(String(visiblePage));
   }, [visiblePage]);
 
+  const exitFullscreen = useCallback(async () => {
+    setIsFullscreen(false);
+    if (isTauriDesktop()) {
+      try {
+        await setDesktopWindowFullscreen(false);
+      } catch {
+        // Fallback to CSS state only
+      }
+      return;
+    }
+    if (typeof document !== 'undefined' && document.fullscreenElement) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        // Fallback to CSS state only
+      }
+    }
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    const next = !isFullscreen;
+    if (!next) {
+      await exitFullscreen();
+      return;
+    }
+    setIsFullscreen(true);
+    if (isTauriDesktop()) {
+      try {
+        await setDesktopWindowFullscreen(true);
+      } catch {
+        // Fallback to CSS fullscreen overlay
+      }
+      return;
+    }
+    const el = readerContainerRef.current;
+    if (el && typeof el.requestFullscreen === 'function') {
+      try {
+        await el.requestFullscreen();
+      } catch {
+        // Fallback to CSS fullscreen overlay
+      }
+    }
+  }, [isFullscreen, exitFullscreen]);
+
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isFullscreen) {
+    const onFullscreenChange = () => {
+      if (!isTauriDesktop() && !document.fullscreenElement) {
         setIsFullscreen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isFullscreen) {
+        void exitFullscreen();
+      }
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isFullscreen, exitFullscreen]);
+
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
   }, [isFullscreen]);
+
+  useEffect(() => {
+    return () => {
+      if (isTauriDesktop()) {
+        void setDesktopWindowFullscreen(false).catch(() => {});
+      } else if (typeof document !== 'undefined' && document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -1009,16 +1083,19 @@ export function PdfReaderView({
 
   return (
     <div
+      ref={readerContainerRef}
       className="stack"
       style={
         isFullscreen
           ? {
               position: 'fixed',
               inset: 0,
-              zIndex: 40,
+              zIndex: 9999,
               background: 'var(--bg-page)',
-              padding: 16,
-              overflow: 'hidden'
+              padding: 12,
+              overflow: 'hidden',
+              width: '100vw',
+              height: '100vh'
             }
           : undefined
       }
@@ -1060,7 +1137,7 @@ export function PdfReaderView({
           <button
             type="button"
             className={`btn ${isFullscreen ? 'btn-primary' : ''}`}
-            onClick={() => setIsFullscreen((v) => !v)}
+            onClick={() => void toggleFullscreen()}
             title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Fullscreen PDF Reader'}
           >
             {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
@@ -1192,7 +1269,7 @@ export function PdfReaderView({
               onClick={handleViewerClick}
               style={{
                 position: 'relative',
-                height: isFullscreen ? 'calc(100vh - 150px)' : 'calc(100vh - 230px)',
+                height: isFullscreen ? 'calc(100vh - 110px)' : 'calc(100vh - 230px)',
                 minHeight: 540,
                 background: 'var(--pdf-well)',
                 borderRadius: 8,

@@ -27,12 +27,12 @@
   --graph-edge-active: #b59f84;
   --graph-label: #2b241c;
   --pdf-well: #e9e4db;
-  --radius-sm: 6px;
-  --radius-md: 10px;
+  --radius-sm: 8px;
+  --radius-md: 11px;
   --radius-lg: 14px;
-  --font-serif: 'Georgia', 'Times New Roman', serif;
-  --font-sans: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
-  --font-mono: 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
+  --font-serif: 'New York', 'Georgia', 'Times New Roman', serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'SF Mono', 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
 }
 
 [data-theme='dark'] {
@@ -99,15 +99,15 @@ textarea {
 }
 
 .sidebar {
-  width: 232px;
-  min-width: 232px;
+  width: 228px;
+  min-width: 228px;
   flex-shrink: 0;
-  background: var(--bg-surface);
+  background: var(--bg-subtle);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   padding: 16px 12px;
-  gap: 16px;
+  gap: 14px;
   overflow: hidden;
   transition: width 0.18s ease, min-width 0.18s ease, padding 0.18s ease;
 }
@@ -187,8 +187,8 @@ textarea {
 
 .nav-item.active {
   background: var(--accent-soft);
-  color: var(--accent-hover);
-  border-color: var(--accent-border);
+  color: var(--accent);
+  border-color: transparent;
   font-weight: 600;
 }
 
@@ -227,11 +227,13 @@ textarea {
 .topbar {
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
-  padding: 12px 24px;
+  padding: 11px 22px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
 }
 
 .topbar-title {
@@ -288,7 +290,7 @@ textarea {
 }
 
 [data-theme='dark'] .btn-primary {
-  color: #161310;
+  color: #ffffff;
   font-weight: 600;
 }
 
@@ -479,7 +481,9 @@ textarea:focus-visible {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(12, 10, 8, 0.58);
+  background: rgba(12, 10, 8, 0.45);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -517,6 +521,35 @@ textarea:focus-visible {
 .mono {
   font-family: var(--font-mono);
   font-size: 12px;
+}
+
+.btn:focus-visible,
+.input:focus-visible,
+.select:focus-visible,
+.textarea:focus-visible,
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.btn:disabled,
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@media (max-width: 1155px) {
+  .editor-layout {
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .graph-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 960px) {

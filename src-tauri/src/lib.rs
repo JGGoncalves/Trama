@@ -1021,6 +1021,13 @@ fn print_current_window(window: tauri::WebviewWindow) -> Result<(), String> {
         .map_err(|e| format!("Failed to open print dialog: {e}"))
 }
 
+#[tauri::command]
+fn set_window_fullscreen(window: tauri::Window, fullscreen: bool) -> Result<(), String> {
+    window
+        .set_fullscreen(fullscreen)
+        .map_err(|e| format!("Failed to set window fullscreen: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1048,6 +1055,7 @@ pub fn run() {
             read_thumbnail_cache,
             write_thumbnail_cache,
             open_external_url,
+            set_window_fullscreen,
             read_custom_typst_file,
             write_custom_typst_file,
             compile_typst_to_pdf,
