@@ -20,7 +20,8 @@ export async function listDesktopWorkspacePdfs(): Promise<string[]> {
   if (!tauri) return [];
   try {
     return await tauri.invoke<string[]>('list_workspace_pdfs');
-  } catch {
+  } catch (err) {
+    console.warn('[desktopBridge] list_workspace_pdfs failed:', err);
     return [];
   }
 }
@@ -65,7 +66,8 @@ export async function renameDesktopWorkspaceFolder(
   if (!tauri) return;
   try {
     await tauri.invoke<void>('rename_workspace_folder', { oldName, newName });
-  } catch {
+  } catch (err) {
+    console.warn('[desktopBridge] rename_workspace_folder failed, falling back to setDesktopActiveProject:', err);
     await setDesktopActiveProject(newName);
   }
 }
@@ -75,8 +77,8 @@ export async function deleteDesktopWorkspaceFolder(projectName: string): Promise
   if (!tauri) return;
   try {
     await tauri.invoke<void>('delete_workspace_folder', { projectName });
-  } catch {
-    // ignore cleanup failure
+  } catch (err) {
+    console.warn('[desktopBridge] delete_workspace_folder failed:', err);
   }
 }
 
@@ -177,7 +179,8 @@ export async function readDesktopThumbnailCache(cacheKey: string): Promise<strin
   if (!tauri) return null;
   try {
     return await tauri.invoke<string | null>('read_thumbnail_cache', { cacheKey });
-  } catch {
+  } catch (err) {
+    console.warn('[desktopBridge] read_thumbnail_cache failed:', err);
     return null;
   }
 }
@@ -190,8 +193,8 @@ export async function writeDesktopThumbnailCache(
   if (!tauri) return;
   try {
     await tauri.invoke<void>('write_thumbnail_cache', { cacheKey, dataUrl });
-  } catch {
-    // Non-fatal cache write failure
+  } catch (err) {
+    console.warn('[desktopBridge] write_thumbnail_cache failed:', err);
   }
 }
 

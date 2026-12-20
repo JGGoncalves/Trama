@@ -89,7 +89,9 @@ fn clean_stale_markdown_files(dir: &PathBuf, expected_names: &HashSet<String>) {
         if path.extension().and_then(|e| e.to_str()) == Some("md") {
             if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                 if !expected_names.contains(name) {
-                    let _ = fs::remove_file(path);
+                    if let Err(e) = fs::remove_file(&path) {
+                        eprintln!("[trama] Failed to remove stale markdown {}: {e}", path.display());
+                    }
                 }
             }
         }
@@ -104,7 +106,10 @@ fn sync_project_folders(ws_dir: &PathBuf, payload: &str) {
     // 1. library/references.json
     if let Some(refs) = parsed.get("references") {
         if let Ok(pretty) = serde_json::to_string_pretty(refs) {
-            let _ = fs::write(ws_dir.join("library").join("references.json"), pretty);
+            let target = ws_dir.join("library").join("references.json");
+            if let Err(e) = fs::write(&target, pretty) {
+                eprintln!("[trama] Failed to write {}: {e}", target.display());
+            }
         }
     }
 
@@ -125,7 +130,10 @@ fn sync_project_folders(ws_dir: &PathBuf, payload: &str) {
             let md = format!(
                 "---\nid: {id}\ntype: {card_type}\nlocation: \"{escaped_loc}\"\n---\n\n{content}\n"
             );
-            let _ = fs::write(notes_dir.join(&file_name), md);
+            let target = notes_dir.join(&file_name);
+            if let Err(e) = fs::write(&target, md) {
+                eprintln!("[trama] Failed to write note {}: {e}", target.display());
+            }
             expected_notes.insert(file_name);
         }
         clean_stale_markdown_files(&notes_dir, &expected_notes);
@@ -141,7 +149,10 @@ fn sync_project_folders(ws_dir: &PathBuf, payload: &str) {
             let content = sec.get("content").and_then(|v| v.as_str()).unwrap_or("");
             let file_name = format!("{:02}-{}.md", order + 1, sanitize_slug(title));
             let md = format!("# {title}\n\n{content}\n");
-            let _ = fs::write(editor_dir.join(&file_name), md);
+            let target = editor_dir.join(&file_name);
+            if let Err(e) = fs::write(&target, md) {
+                eprintln!("[trama] Failed to write section {}: {e}", target.display());
+            }
             expected_sections.insert(file_name);
         }
         clean_stale_markdown_files(&editor_dir, &expected_sections);
@@ -517,7 +528,13 @@ fn format_bibliography_hayagriva(
         }
     };
 
-    let yaml = to_yaml_str(&library).ok();
+    let yaml = match to_yaml_str(&library) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            eprintln!("[trama] Hayagriva YAML serialization failed: {e}");
+            None
+        }
+    };
 
     let requested = style_id.trim();
     let candidates: Vec<&str> = match requested {
@@ -944,7 +961,9 @@ fn rename_workspace_folder(
                 .map_err(|e| format!("Failed to rename workspace folder: {e}"))?;
         }
     }
-    fs::create_dir_all(&base).ok();
+    if let Err(e) = fs::create_dir_all(&base) {
+        eprintln!("[trama] Failed to create workspace base dir {}: {e}", base.display());
+    }
     fs::write(base.join("active_project.txt"), &new_slug)
         .map_err(|e| format!("Failed to save active project folder: {e}"))?;
     Ok(())

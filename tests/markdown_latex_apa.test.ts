@@ -212,4 +212,22 @@ describe('APA/ABNT headings & Markdown + LaTeX engine', () => {
       margins: 'ieee',
     });
   });
+
+  it('escapes Typst comment sequences, brackets, and tilde while preserving diacritics', () => {
+    const edgeProject: ResearchProject = {
+      ...sampleProject,
+      sections: [
+        {
+          ...sampleProject.sections[0]!,
+          content:
+            'Ver https://example.org/a//b e /* not a comment */ em Conceição, São Paulo. Nota[^1].\n\n[^1]: Ver [exemplo] com ~ til.'
+        }
+      ]
+    };
+    const typ = exportProjectToTypst(edgeProject, 'abnt');
+    expect(typ).toContain('https:\\/\\/example.org/a\\/\\/b');
+    expect(typ).toContain('/#emph[ not a comment ]/');
+    expect(typ).toContain('Conceição, São Paulo');
+    expect(typ).toContain('#footnote[Ver \\[exemplo\\] com \\~ til.]');
+  });
 });

@@ -325,7 +325,12 @@ function escapeTypst(raw: string): string {
     .replace(/>/g, '\\>')
     .replace(/@/g, '\\@')
     .replace(/\*/g, '\\*')
-    .replace(/_/g, '\\_');
+    .replace(/_/g, '\\_')
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]')
+    .replace(/~/g, '\\~')
+    .replace(/\/\//g, '\\/\\/')
+    .replace(/\/\*/g, '\\/*');
 }
 
 export const TYPST_NATIVE_BIB_STYLES: Array<{ id: string; label: string }> = [

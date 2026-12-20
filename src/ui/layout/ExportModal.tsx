@@ -480,6 +480,10 @@ export function ExportModal({
         </div>
 
         <div>
+          <p className="topbar-meta" style={{ margin: '0 0 8px' }}>
+            Typst compiles from <span className="mono">editor/trama-references.bib</span>.{' '}
+            <span className="mono">library/references.bib</span> is a conditional mirror — manual edits there are not read during compile.
+          </p>
           <button
             type="button"
             className="btn btn-sm btn-ghost"
