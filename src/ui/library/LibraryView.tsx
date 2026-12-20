@@ -3,7 +3,6 @@ import {
   BookOpenCheck,
   Download,
   FileUp,
-  Globe,
   Paperclip,
   Pencil,
   Plus,
@@ -412,13 +411,6 @@ export function LibraryView({
           </span>
         </div>
         <div className="row">
-          <button
-            className={`btn ${activeDrawer === 'discover' ? 'btn-primary' : ''}`}
-            onClick={() => setActiveDrawer((d) => (d === 'discover' ? 'none' : 'discover'))}
-          >
-            <Globe size={15} />
-            Discover / Import
-          </button>
           <label
             className="btn"
             style={{ cursor: 'pointer' }}
