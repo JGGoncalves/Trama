@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
+    "build:cli": "esbuild src/cli/tramaCli.ts --bundle --platform=node --format=esm --outfile=dist-cli/trama-cli.mjs",
+    "trama:cli": "node dist-cli/trama-cli.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "tauri": "tauri"
