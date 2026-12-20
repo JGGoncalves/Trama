@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Status-Early%20Stage%20(v0.1.2--alpha)-orange?style=flat-square" alt="Early Stage Alpha" />
+  <img src="https://img.shields.io/badge/Status-Early%20Stage%20(v0.1.4--alpha)-orange?style=flat-square" alt="Early Stage Alpha" />
   <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
   <img src="https://img.shields.io/badge/Tauri-v2-FFC131?style=flat-square&logo=tauri&logoColor=black" alt="Tauri v2" />
   <img src="https://img.shields.io/badge/Vitest-68%20passing-6E9F18?style=flat-square&logo=vitest&logoColor=white" alt="Vitest 68 passing" />
@@ -19,7 +19,7 @@
 ---
 
 > [!WARNING]
-> **Early-Stage Software (`v0.1.2-alpha`)**
+> **Early-Stage Software (`v0.1.4-alpha`)**
 > Trama is still under active development and **should not be used in production** or as the sole copy of important academic work without regular backups. Features, internal formats, and UI flows are still evolving.
 
 ---
