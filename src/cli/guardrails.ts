@@ -235,6 +235,7 @@ export function acquireWorkspaceLock(
       if (heartbeat) clearInterval(heartbeat);
       try {
         fs.rmSync(lockFile, { force: true });
+        appendAudit(root, 'lock_released', { pid: payload.pid, tool: payload.tool });
       } catch {
         // Ignore cleanup failure
       }

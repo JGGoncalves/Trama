@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import type { ResearchProject, NoteCard } from '../domain/entities/types';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import type { ResearchProject, NoteCard, Reference } from '../domain/entities/types';
 import { findDuplicateReference } from '../domain/validators/duplicates';
 import { exportProjectToTypst, exportReferencesToBibTeX } from '../domain/export/exporters';
 import { buildKnowledgeGraph } from '../domain/graph/graph';
@@ -25,11 +27,16 @@ export const MCP_TOOLS = [
   'trama_workspace_status',
   'trama_library_query',
   'trama_notes_search',
+  'trama_notes_matrix',
   'trama_gaps_list',
+  'trama_outline_from_gaps',
   'trama_export_validate',
+  'trama_export_typst',
   'trama_note_upsert',
   'trama_reference_import_preview',
-  'trama_manuscript_section_inspect'
+  'trama_reference_import_apply',
+  'trama_manuscript_section_inspect',
+  'trama_manuscript_section_update'
 ] as const;
 
 export function loadProjectFromWorkspace(workspacePath: string): {
@@ -144,6 +151,153 @@ export function runMcpTool(
         };
       }
 
+      case 'trama_notes_matrix': {
+        const rows = project.noteCards.map((n) => {
+          const ref = project.references.find((r) => r.id === n.referenceId);
+          const cite = ref ? `@${ref.citeKey}` : '—';
+          const text = n.content.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
+          return `| ${cite} | ${n.type} | ${n.location || '—'} | ${text} |`;
+        });
+        const markdown = [
+          '| Reference | Type | Location | Note |',
+          '| --- | --- | --- | --- |',
+          ...rows
+        ].join('\n');
+        return {
+          ok: true,
+          tool,
+          data: { rowCount: rows.length, markdown }
+        };
+      }
+
+      case 'trama_outline_from_gaps': {
+        const graph = buildKnowledgeGraph(project);
+        const degree = new Map<string, number>();
+        for (const edge of graph.edges) {
+          degree.set(edge.source, (degree.get(edge.source) ?? 0) + 1);
+          degree.set(edge.target, (degree.get(edge.target) ?? 0) + 1);
+        }
+        const suggestedSections = graph.nodes
+          .filter((n) => n.kind === 'concept' && (degree.get(n.id) ?? 0) <= 1)
+          .map((n) => ({ title: `Expand: ${n.label}`, conceptId: n.id }));
+        return {
+          ok: true,
+          tool,
+          data: { count: suggestedSections.length, suggestedSections }
+        };
+      }
+
+      case 'trama_reference_import_apply': {
+        const citeKey = String(args.citeKey ?? '').trim();
+        const title = String(args.title ?? '').trim();
+        if (!citeKey || !title) {
+          throw new CliError('INVALID_REFERENCE', 'citeKey and title are required.', {
+            field: !citeKey ? 'citeKey' : 'title'
+          });
+        }
+        const newRef: Reference = {
+          id: String(args.id ?? `ref_${Date.now()}`),
+          citeKey,
+          title,
+          authors: Array.isArray(args.authors) ? args.authors.map(String) : [],
+          year: Number(args.year ?? new Date().getFullYear()),
+          venue: String(args.venue ?? ''),
+          type: 'artigo',
+          tags: Array.isArray(args.tags) ? args.tags.map(String) : [],
+          readingStatus: 'to_read',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        };
+        if (dryRun) {
+          return { ok: true, tool, dryRun: true, data: { wouldImport: newRef } };
+        }
+        const lock = acquireWorkspaceLock(root, { tool, mode: 'apply' });
+        try {
+          const snapshotPath = path.join(root, '.trama', `snapshot-${Date.now()}.json`);
+          fs.mkdirSync(path.dirname(snapshotPath), { recursive: true });
+          fs.writeFileSync(snapshotPath, JSON.stringify(project, null, 2), 'utf8');
+          project.references.push(newRef);
+          fs.writeFileSync(projectFile, JSON.stringify(project, null, 2), 'utf8');
+          return { ok: true, tool, dryRun: false, data: { snapshotPath, reference: newRef } };
+        } finally {
+          lock.release();
+        }
+      }
+
+      case 'trama_manuscript_section_update': {
+        const sectionId = String(args.sectionId ?? '').trim();
+        const content = String(args.content ?? '');
+        if (!sectionId) {
+          throw new CliError('MISSING_SECTION_ID', 'sectionId is required.', { field: 'sectionId' });
+        }
+        const sec = project.sections.find((s) => s.id === sectionId);
+        if (!sec) {
+          throw new CliError('SECTION_NOT_FOUND', `Section not found: ${sectionId}`, {
+            field: 'sectionId'
+          });
+        }
+        if (dryRun) {
+          return { ok: true, tool, dryRun: true, data: { sectionId, nextLength: content.length } };
+        }
+        const lock = acquireWorkspaceLock(root, { tool, mode: 'apply' });
+        try {
+          const snapshotPath = path.join(root, '.trama', `snapshot-${Date.now()}.json`);
+          fs.mkdirSync(path.dirname(snapshotPath), { recursive: true });
+          fs.writeFileSync(snapshotPath, JSON.stringify(project, null, 2), 'utf8');
+          sec.content = content;
+          if (typeof args.title === 'string' && args.title.trim()) sec.title = args.title.trim();
+          fs.writeFileSync(projectFile, JSON.stringify(project, null, 2), 'utf8');
+          return { ok: true, tool, dryRun: false, data: { snapshotPath, sectionId } };
+        } finally {
+          lock.release();
+        }
+      }
+
+      case 'trama_export_typst': {
+        const editorDir = path.join(root, 'editor');
+        const exportsDir = path.join(root, 'exports');
+        const pdfPath = path.join(exportsDir, 'trama-typst-output.pdf');
+        const customTypPath = path.join(editorDir, 'trama-custom.typ');
+        const managedTypPath = path.join(editorDir, 'trama-manuscript.typ');
+        const bibPath = path.join(editorDir, 'trama-references.bib');
+        const useCustom = args.useCustomTypst === true && fs.existsSync(customTypPath);
+        const entryFile = useCustom ? 'trama-custom.typ' : 'trama-manuscript.typ';
+        const typContent = exportProjectToTypst(project, 'abnt');
+        const bibContent = exportReferencesToBibTeX(project.references);
+        if (dryRun) {
+          return {
+            ok: true,
+            tool,
+            dryRun: true,
+            data: { entryFile, pdfPath, typLength: typContent.length, bibLength: bibContent.length }
+          };
+        }
+        const lock = acquireWorkspaceLock(root, { tool, mode: 'apply' });
+        try {
+          fs.mkdirSync(editorDir, { recursive: true });
+          fs.mkdirSync(exportsDir, { recursive: true });
+          fs.writeFileSync(bibPath, bibContent, 'utf8');
+          const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+          const repoRootCandidates = [process.cwd(), path.resolve(moduleDir, '..')];
+          const abntSrc = repoRootCandidates
+            .map((r) => path.join(r, 'src-tauri', 'resources', 'abnt.csl'))
+            .find((p) => fs.existsSync(p));
+          const abntDst = path.join(editorDir, 'abnt.csl');
+          if (abntSrc && !fs.existsSync(abntDst)) {
+            fs.copyFileSync(abntSrc, abntDst);
+          }
+          if (!useCustom) fs.writeFileSync(managedTypPath, typContent, 'utf8');
+          const bundled = repoRootCandidates
+            .map((r) => path.join(r, 'src-tauri', 'binaries', 'typst-aarch64-apple-darwin'))
+            .find((p) => fs.existsSync(p));
+          const typstBin = bundled ?? 'typst';
+          execFileSync(typstBin, ['compile', entryFile, pdfPath], { cwd: editorDir, stdio: 'pipe' });
+          return { ok: true, tool, dryRun: false, data: { entryFile, pdfPath } };
+        } finally {
+          lock.release();
+        }
+      }
+
       case 'trama_gaps_list': {
         const graph = buildKnowledgeGraph(project);
         const degree = new Map<string, number>();
@@ -171,6 +325,14 @@ export function runMcpTool(
       case 'trama_export_validate': {
         const typ = exportProjectToTypst(project, 'abnt');
         const bib = exportReferencesToBibTeX(project.references);
+        const knownKeys = new Set(project.references.map((r) => r.citeKey));
+        const usedKeys = new Set<string>();
+        for (const sec of project.sections) {
+          for (const m of (sec.content ?? '').matchAll(/\[@([a-zA-Z0-9_-]+)/g)) {
+            if (m[1]) usedKeys.add(m[1]);
+          }
+        }
+        const orphanCiteKeys = [...usedKeys].filter((k) => !knownKeys.has(k));
         return {
           ok: true,
           tool,
@@ -178,7 +340,8 @@ export function runMcpTool(
             typLength: typ.length,
             bibLength: bib.length,
             hasBibliographyDirective: typ.includes('#bibliography('),
-            customTypstProtected: fs.existsSync(path.join(root, 'editor', 'trama-custom.typ'))
+            customTypstProtected: fs.existsSync(path.join(root, 'editor', 'trama-custom.typ')),
+            orphanCiteKeys
           }
         };
       }
@@ -225,15 +388,23 @@ export function runMcpTool(
             field: !noteId ? 'id' : 'content'
           });
         }
+        const existing = project.noteCards.find((c) => c.id === noteId);
+        const now = new Date().toISOString();
         const nextCard: NoteCard = {
+          ...(existing ?? {
+            id: noteId,
+            referenceId: '',
+            type: 'nota_analitica',
+            location: '',
+            concepts: [],
+            createdAt: now
+          }),
           id: noteId,
-          referenceId: String(args.referenceId ?? ''),
-          type: 'nota_analitica',
+          referenceId:
+            args.referenceId !== undefined ? String(args.referenceId) : (existing?.referenceId ?? ''),
+          location: args.location !== undefined ? String(args.location) : (existing?.location ?? ''),
           content,
-          location: String(args.location ?? ''),
-          concepts: [],
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
+          updatedAt: now
         };
         if (dryRun) {
           return {

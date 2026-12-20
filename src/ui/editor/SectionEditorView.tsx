@@ -2357,7 +2357,7 @@ export function SectionEditorView({
                       <MarkdownLatexPreview
                         text={resolveMediaCrossReferences(
                           renderTextWithCitationStyle(
-                            draftContent,
+                            deferredDraftContent,
                             project.references,
                             citationStyle
                           ),

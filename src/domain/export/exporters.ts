@@ -639,7 +639,11 @@ function markdownToTypstBody(
             )
           )
           .join(', ');
-        const tblExpr = `table(columns: ${colCount}, ${cellCode})`;
+        const strokeArg =
+          style === 'apa'
+            ? `, stroke: (_, y) => (top: if y == 0 { 0.8pt } else if y == 1 { 0.5pt } else { 0pt }, bottom: if y == ${rows.length - 1} { 0.8pt } else { 0pt })`
+            : '';
+        const tblExpr = `table(columns: ${colCount}${strokeArg}, ${cellCode})`;
         if (pendingTableCaption) {
           const cap = escapeTypst(
             pendingTableNote ? `${pendingTableCaption} (${pendingTableNote})` : pendingTableCaption
@@ -857,7 +861,9 @@ export function exportProjectToTypst(
     ? [
         `#show heading.where(level: 1): it => { set align(center); set text(weight: "bold", size: ${fontSizePt}pt); block(above: 1.5em, below: 1em)[#it.body] }`,
         `#show heading.where(level: 2): it => { set align(left); set text(weight: "bold", size: ${fontSizePt}pt); block(above: 1.5em, below: 1em)[#it.body] }`,
-        `#show heading.where(level: 3): it => { set align(left); set text(weight: "bold", style: "italic", size: ${fontSizePt}pt); block(above: 1.5em, below: 1em)[#it.body] }`
+        `#show heading.where(level: 3): it => { set align(left); set text(weight: "bold", style: "italic", size: ${fontSizePt}pt); block(above: 1.5em, below: 1em)[#it.body] }`,
+        `#show figure: set figure.caption(position: top)`,
+        `#show figure.caption: it => align(left)[#strong[#it.supplement #context it.counter.display(it.numbering)] \\ #emph[#it.body]]`
       ]
     : styleMeta.centeredLevel1
       ? ['#show heading.where(level: 1): set align(center)']

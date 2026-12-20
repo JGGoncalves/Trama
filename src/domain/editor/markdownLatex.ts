@@ -586,6 +586,10 @@ export function parseMarkdownLatexBlocks(
         FIGURE_LINE_REGEX.test(curTrim) ||
         (curTrim.includes('|') && i + 1 < lines.length && parseTableSeparator(lines[i + 1] ?? '') !== null)
       ) {
+        if (paraLines.length === 0) {
+          paraLines.push(cur);
+          i += 1;
+        }
         break;
       }
       paraLines.push(curTrim);
@@ -674,11 +678,18 @@ export function extractMediaListsFromSections(
 }
 
 function escapeLatexTextOnly(text: string): string {
-  return text
-    .replace(/([%&#_])/g, '\\$1')
-    .replace(/\[@([a-zA-Z0-9_-]+)(?:,\s*([^\]]+))?\]/g, (_m, key: string, loc?: string) =>
-      loc ? `\\cite[${loc}]{${key}}` : `\\cite{${key}}`
-    );
+  const tokens: string[] = [];
+  const tokenized = text.replace(
+    /\[@([a-zA-Z0-9_-]+)(?:,\s*([^\]]+))?\]/g,
+    (_m, key: string, loc?: string) => {
+      const idx = tokens.length;
+      const safeLoc = loc ? loc.replace(/([%&#_])/g, '\\$1') : '';
+      tokens.push(loc ? `\\cite[${safeLoc}]{${key}}` : `\\cite{${key}}`);
+      return `@@TRAMALTXCITE${idx}@@`;
+    }
+  );
+  const escaped = tokenized.replace(/([%&#_])/g, '\\$1');
+  return escaped.replace(/@@TRAMALTXCITE(\d+)@@/g, (_m, idx: string) => tokens[Number(idx)] ?? '');
 }
 
 function convertInlineMarkdownToLaTeX(text: string): string {

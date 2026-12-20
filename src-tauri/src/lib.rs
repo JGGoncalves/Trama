@@ -330,11 +330,7 @@ fn save_image_bytes(
     let ws = workspace_dir(&app)?;
     let assets_dir = ws.join("editor").join("assets");
     fs::create_dir_all(&assets_dir).map_err(|e| format!("Failed to create assets dir: {e}"))?;
-    let safe_name = std::path::Path::new(&file_name)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("image.png")
-        .replace("..", "");
+    let safe_name = sanitize_file_name(&file_name)?.to_string();
     let target = assets_dir.join(&safe_name);
     fs::write(&target, bytes).map_err(|e| format!("Failed to write image: {e}"))?;
     Ok(safe_name)
@@ -343,11 +339,7 @@ fn save_image_bytes(
 #[tauri::command]
 fn read_image_bytes(app: tauri::AppHandle, file_name: String) -> Result<Vec<u8>, String> {
     let ws = workspace_dir(&app)?;
-    let safe_name = std::path::Path::new(&file_name)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("image.png")
-        .replace("..", "");
+    let safe_name = sanitize_file_name(&file_name)?.to_string();
     let path = ws.join("editor").join("assets").join(&safe_name);
     fs::read(&path).map_err(|e| format!("Failed to read image {safe_name}: {e}"))
 }
