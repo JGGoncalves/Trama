@@ -357,7 +357,7 @@ export function NotesView({
                   rows={2}
                   value={observation}
                   onChange={(e) => setObservation(e.target.value)}
-                  placeholder="e.g., Contrast this finding with Chesbrough (2026) in Discussion..."
+                  placeholder="e.g., Contrast this finding with Vaswani et al. (2017) in Discussion..."
                 />
               </div>
             )}

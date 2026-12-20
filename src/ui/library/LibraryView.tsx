@@ -654,7 +654,7 @@ export function LibraryView({
               <label>Authors * (separated by ;)</label>
               <input
                 className="input"
-                placeholder="e.g., Henry Chesbrough; Sea Matilda Bez"
+                placeholder="e.g., Ashish Vaswani; Noam Shazeer"
                 value={authorsRaw}
                 onChange={(e) => setAuthorsRaw(e.target.value)}
               />
