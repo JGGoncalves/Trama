@@ -2364,7 +2364,8 @@ export function SectionEditorView({
                           renderTextWithCitationStyle(
                             deferredDraftContent,
                             project.references,
-                            citationStyle
+                            citationStyle,
+                            fullDocumentNumericOrder
                           ),
                           mediaLists,
                           citationStyle

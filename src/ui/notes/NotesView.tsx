@@ -816,7 +816,7 @@ export function NotesView({
                   </button>
 
                   <div className="row">
-                    {onOpenPdfPage && (() => {
+                    {onOpenPdfPage && selectedCard.referenceId && (() => {
                       const pg = extractPageNumber(selectedCard.location);
                       if (!pg) return null;
                       return (

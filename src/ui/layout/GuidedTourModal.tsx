@@ -48,7 +48,7 @@ const TOUR_STEPS: TourStep[] = [
   },
   {
     title: 'PDF Reader',
-    targetLabel: 'PDF Reader',
+    targetLabel: 'reader',
     tab: 'reader',
     description: 'Read, highlight, and turn passages into atomic notes linked to exact pages.',
     items: [
@@ -130,9 +130,11 @@ interface TargetRect {
 
 function findSidebarTarget(label?: string): TargetRect | null {
   if (!label || typeof document === 'undefined') return null;
-  const buttons = Array.from(document.querySelectorAll('.sidebar button'));
   const target = label.toLowerCase();
+  const byAttr = document.querySelector(`.sidebar button[data-tour-id="${target}"]`);
+  const buttons = Array.from(document.querySelectorAll('.sidebar button'));
   const match =
+    byAttr ??
     buttons.find((btn) => (btn.textContent ?? '').trim().toLowerCase() === target) ??
     buttons.find((btn) => (btn.textContent ?? '').trim().toLowerCase().startsWith(target));
   if (!match) return null;

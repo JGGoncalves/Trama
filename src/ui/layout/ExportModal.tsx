@@ -688,7 +688,7 @@ export function ExportModal({
       </div>
 
       {(() => {
-        const cfg = project.documentConfig;
+        const cfg = effectiveTypstProject.documentConfig;
         const paddingCss =
           cfg?.margins === 'abnt'
             ? '30mm 20mm 20mm 30mm'

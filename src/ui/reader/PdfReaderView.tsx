@@ -388,6 +388,7 @@ export function PdfReaderView({
 
   const [highlightPopup, setHighlightPopup] = useState<HighlightPopupState | null>(null);
   const popupOpenedAtRef = useRef(0);
+  const skipNextScaleSyncRef = useRef(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const readerContainerRef = useRef<HTMLDivElement | null>(null);
   const [showManualForm, setShowManualForm] = useState(false);
@@ -426,6 +427,10 @@ export function PdfReaderView({
   }, [orderedSections, targetSectionId]);
 
   useEffect(() => {
+    if (skipNextScaleSyncRef.current) {
+      skipNextScaleSyncRef.current = false;
+      return;
+    }
     const viewer = highlighterUtilsRef.current?.getViewer();
     if (viewer) {
       viewer.currentScaleValue = String(scale);
@@ -1203,6 +1208,7 @@ export function PdfReaderView({
                     const nextMode =
                       viewer.currentScaleValue === 'page-width' ? 'page-fit' : 'page-width';
                     viewer.currentScaleValue = nextMode;
+                    skipNextScaleSyncRef.current = true;
                     setScale(+(viewer.currentScale || 1).toFixed(2));
                   }}
                   title="Toggle auto Fit Width / Fit Height to screen"

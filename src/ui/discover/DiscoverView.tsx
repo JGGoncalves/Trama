@@ -107,7 +107,10 @@ function getArticleWebsiteUrl(ref: Reference): string | null {
   const id = ref.identifier?.trim() ?? '';
   if (id) {
     if (/^https?:\/\//i.test(id)) {
-      return id.replace('arxiv.org/pdf/', 'arxiv.org/abs/').replace(/\.pdf$/i, '');
+      if (/arxiv\.org\/pdf\//i.test(id)) {
+        return id.replace(/arxiv\.org\/pdf\//i, 'arxiv.org/abs/').replace(/\.pdf$/i, '');
+      }
+      return id;
     }
     const doiClean = id.replace(/^doi:\s*/i, '').trim();
     if (/^10\.\d{4,9}\//i.test(doiClean)) {

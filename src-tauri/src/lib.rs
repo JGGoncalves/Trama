@@ -249,7 +249,7 @@ async fn download_pdf_to_workspace(
         return Err("Downloaded resource is not a valid PDF binary.".to_string());
     }
 
-    let safe_name = file_name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+    let safe_name = sanitize_file_name(&file_name)?;
     let dest = workspace_dir(&app)?
         .join("library")
         .join("pdfs")
@@ -265,7 +265,7 @@ fn save_pdf_bytes(
     file_name: String,
     bytes: Vec<u8>,
 ) -> Result<(), String> {
-    let safe_name = file_name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+    let safe_name = sanitize_file_name(&file_name)?;
     let dest = workspace_dir(&app)?
         .join("library")
         .join("pdfs")
@@ -275,7 +275,7 @@ fn save_pdf_bytes(
 
 #[tauri::command]
 fn read_pdf_bytes(app: tauri::AppHandle, file_name: String) -> Result<Vec<u8>, String> {
-    let safe_name = file_name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+    let safe_name = sanitize_file_name(&file_name)?;
     let path = workspace_dir(&app)?
         .join("library")
         .join("pdfs")
